@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Telemetry: Sysmon on every computer (installed and configured by the agents), detection rules on its log, and the
+       Sysmon log handed to the Wazuh agent for the SIEM. Separate module: the core only calls AddServerGuardTelemetry /
+       MapServerGuardTelemetry. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>ServerGuard.Telemetry</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\ServerGuard.Infrastructure\ServerGuard.Infrastructure.csproj" />
+  </ItemGroup>
+
+</Project>

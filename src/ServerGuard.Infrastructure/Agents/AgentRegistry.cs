@@ -1,0 +1,218 @@
+using System.Collections.Concurrent;
+using System.Security.Cryptography;
+using System.Text;
+using Microsoft.Extensions.Logging;
+using ServerGuard.Core.Agents;
+using ServerGuard.Infrastructure.Storage;
+
+namespace ServerGuard.Infrastructure.Agents;
+
+public sealed record CommandLog(AgentCommand Command, CommandResult? Result);
+
+public sealed class AgentRecord
+{
+    public Guid Id { get; set; }
+    public string MachineName { get; set; } = "";
+    public string? Domain { get; set; }
+    public string SecretHash { get; set; } = "";
+    public DateTimeOffset EnrolledUtc { get; set; }
+    public DateTimeOffset? LastSeenUtc { get; set; }
+    public string? LastIp { get; set; }
+    public AgentReport? Last { get; set; }
+    public List<SoftwareItem> Software { get; set; } = [];
+    public DateTimeOffset? SoftwareUpdatedUtc { get; set; }
+    public HardwareInfo? Hardware { get; set; }
+    public DateTimeOffset? HardwareUpdatedUtc { get; set; }
+    public List<AgentCommand> Pending { get; set; } = [];
+    public List<CommandLog> History { get; set; } = [];
+}
+
+public sealed record MetricPoint(DateTimeOffset At, double Cpu, double MemoryPercent);
+
+public sealed record AgentSummary(
+    Guid Id, string MachineName, string? Domain, bool Online, DateTimeOffset? LastSeenUtc, string? LastIp, string? Os, string? AgentVersion,
+    double? CpuPercent, double? MemoryPercent, double? WorstDiskPercent, IReadOnlyList<string> LoggedOnUsers, DefenderStatus? Defender,
+    DateTimeOffset? LastUpdateInstalled, bool RebootPending, int PendingCommands);
+
+/// <summary>
+/// Enrolled agents. Kept in memory (200+ agents report every minute) and flushed to agents.json periodically;
+/// per-agent CPU/memory history (24 h) is memory-only.
+/// </summary>
+public sealed class AgentRegistry(SecretBox secrets, TimeProvider clock, ILogger<AgentRegistry> logger)
+{
+    public static readonly TimeSpan OnlineWindow = TimeSpan.FromMinutes(5);
+    public const int IntervalSeconds = 60;
+
+    private sealed class SettingsDoc { public string? ProtectedKey { get; set; } }
+
+    /// <summary>Set by the standby module: where agents go when this server stops answering, or that it was replaced.</summary>
+    public (IReadOnlyList<FailoverServer>? Failover, FailoverServer? MoveTo) Routing { get; set; }
+
+    private readonly string _file = JsonFile.PathOf("agents", "agents.json");
+    private readonly string _settingsFile = JsonFile.PathOf("agents", "enrollment.json");
+    private readonly ConcurrentDictionary<Guid, AgentRecord> _agents = new(
+        (JsonFile.Load<List<AgentRecord>>(JsonFile.PathOf("agents", "agents.json")) ?? []).ToDictionary(a => a.Id));
+    private readonly ConcurrentDictionary<Guid, Queue<MetricPoint>> _history = new();
+    private readonly Lock _gate = new();
+    private volatile bool _dirty;
+
+    // ---------------- enrollment key ----------------
+
+    public string EnrollmentKey()
+    {
+        lock (_gate)
+        {
+            var doc = JsonFile.Load<SettingsDoc>(_settingsFile) ?? new SettingsDoc();
+            var key = secrets.Unprotect(doc.ProtectedKey);
+            if (key is not null) return key;
+            return RotateEnrollmentKeyLocked();
+        }
+    }
+
+    public string RotateEnrollmentKey()
+    {
+        lock (_gate) return RotateEnrollmentKeyLocked();
+    }
+
+    private string RotateEnrollmentKeyLocked()
+    {
+        var key = Convert.ToHexString(RandomNumberGenerator.GetBytes(12));
+        key = string.Join('-', key.Chunk(6).Select(c => new string(c)));
+        JsonFile.Save(_settingsFile, new SettingsDoc { ProtectedKey = secrets.Protect(key) });
+        return key;
+    }
+
+    public EnrollResponse? Enroll(EnrollRequest req, string? ip)
+    {
+        if (!CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(Normalize(req.EnrollmentKey)), Encoding.UTF8.GetBytes(Normalize(EnrollmentKey()))))
+            return null;
+        var name = (req.MachineName ?? "").Trim();
+        if (name.Length is 0 or > 64) return null;
+
+        var secret = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+        // Re-enrolling the same computer replaces its old identity (e.g. after reinstall).
+        foreach (var old in _agents.Values.Where(a => a.MachineName.Equals(name, StringComparison.OrdinalIgnoreCase)).ToList())
+            _agents.TryRemove(old.Id, out _);
+        var record = new AgentRecord
+        {
+            Id = Guid.NewGuid(), MachineName = name, Domain = req.Domain, SecretHash = Hash(secret), EnrolledUtc = clock.GetUtcNow(), LastIp = ip,
+        };
+        _agents[record.Id] = record;
+        Flush();
+        logger.LogInformation("Agent enrolled: {Machine} ({Id}) from {Ip}", name, record.Id, ip);
+        return new EnrollResponse(record.Id, secret, IntervalSeconds);
+    }
+
+    private static string Normalize(string? key) => (key ?? "").Trim().ToUpperInvariant();
+
+    public AgentRecord? Authenticate(Guid id, string? secret)
+    {
+        if (secret is null || !_agents.TryGetValue(id, out var a)) return null;
+        return CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(Hash(secret)), Encoding.ASCII.GetBytes(a.SecretHash)) ? a : null;
+    }
+
+    private static string Hash(string secret) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(secret)));
+
+    // ---------------- reports & commands ----------------
+
+    public ReportResponse Accept(AgentRecord agent, AgentReport report, string? ip)
+    {
+        var now = clock.GetUtcNow();
+        lock (agent)
+        {
+            agent.LastSeenUtc = now;
+            agent.LastIp = ip;
+            agent.MachineName = string.IsNullOrWhiteSpace(report.MachineName) ? agent.MachineName : report.MachineName;
+            agent.Domain = report.Domain;
+            if (report.Software is { } sw)
+            {
+                agent.Software = [.. sw.Take(2000)];
+                agent.SoftwareUpdatedUtc = now;
+            }
+            if (report.Hardware is { } hw)
+            {
+                agent.Hardware = hw;
+                agent.HardwareUpdatedUtc = now;
+            }
+            agent.Last = report with { Software = null, Hardware = null, Results = [], Activity = null };
+            foreach (var result in report.Results)
+            {
+                var i = agent.History.FindIndex(h => h.Command.Id == result.CommandId);
+                if (i >= 0) agent.History[i] = agent.History[i] with { Result = result };
+            }
+            var commands = agent.Pending.ToList();
+            agent.Pending.Clear();
+            agent.History.AddRange(commands.Select(c => new CommandLog(c, null)));
+            if (agent.History.Count > 50) agent.History.RemoveRange(0, agent.History.Count - 50);
+
+            var q = _history.GetOrAdd(agent.Id, _ => new Queue<MetricPoint>());
+            lock (q)
+            {
+                q.Enqueue(new MetricPoint(now, report.CpuPercent,
+                    report.MemoryTotalBytes > 0 ? Math.Round(100.0 * report.MemoryUsedBytes / report.MemoryTotalBytes, 1) : 0));
+                while (q.Count > 1440) q.Dequeue();
+            }
+            _dirty = true;
+            if (commands.Count > 0) Flush();
+            var (failover, moveTo) = Routing;
+            return new ReportResponse(commands, IntervalSeconds, Failover: failover, MoveTo: moveTo);
+        }
+    }
+
+    public AgentCommand Queue(Guid id, string type, string? argument, string actor)
+    {
+        if (!AgentCommandTypes.All.Contains(type)) throw new ArgumentException($"Unknown command '{type}'.");
+        if (!_agents.TryGetValue(id, out var agent)) throw new KeyNotFoundException("Agent not found.");
+        var cmd = new AgentCommand(Guid.NewGuid(), type, argument?.Trim() is { Length: > 0 } a ? a[..Math.Min(250, a.Length)] : null, clock.GetUtcNow(), actor);
+        lock (agent) agent.Pending.Add(cmd);
+        Flush();
+        return cmd;
+    }
+
+    public bool Remove(Guid id)
+    {
+        var ok = _agents.TryRemove(id, out _);
+        _history.TryRemove(id, out _);
+        if (ok) Flush();
+        return ok;
+    }
+
+    public AgentRecord? Get(Guid id) => _agents.GetValueOrDefault(id);
+
+    public IReadOnlyList<MetricPoint> History(Guid id)
+    {
+        if (!_history.TryGetValue(id, out var q)) return [];
+        lock (q) return [.. q];
+    }
+
+    public bool IsOnline(AgentRecord a) => a.LastSeenUtc is { } s && clock.GetUtcNow() - s < OnlineWindow;
+
+    public IReadOnlyList<AgentSummary> List() => _agents.Values.Select(Summarize)
+        .OrderBy(a => a.MachineName, StringComparer.OrdinalIgnoreCase).ToList();
+
+    public AgentSummary Summarize(AgentRecord a)
+    {
+        var r = a.Last;
+        return new AgentSummary(a.Id, a.MachineName, a.Domain, IsOnline(a), a.LastSeenUtc, a.LastIp, r is null ? null : $"{r.Os} {r.OsBuild}".Trim(),
+            r?.AgentVersion, r?.CpuPercent,
+            r is { MemoryTotalBytes: > 0 } ? Math.Round(100.0 * r.MemoryUsedBytes / r.MemoryTotalBytes, 1) : null,
+            r?.Disks.Where(d => d.TotalBytes > 0).Select(d => Math.Round(100.0 * (d.TotalBytes - d.FreeBytes) / d.TotalBytes, 1)).DefaultIfEmpty().Max(),
+            r?.LoggedOnUsers ?? [], r?.Defender, r?.LastUpdateInstalled, r?.RebootPending ?? false, a.Pending.Count);
+    }
+
+    /// <summary>Persists the registry if anything changed (called on a timer and on shutdown).</summary>
+    public void FlushIfDirty()
+    {
+        if (_dirty) Flush();
+    }
+
+    private void Flush()
+    {
+        lock (_gate)
+        {
+            _dirty = false;
+            try { JsonFile.Save(_file, _agents.Values.ToList()); }
+            catch (IOException ex) { logger.LogWarning(ex, "Could not save agents.json"); _dirty = true; }
+        }
+    }
+}

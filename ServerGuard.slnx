@@ -1,0 +1,29 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/ServerGuard.Agent/ServerGuard.Agent.csproj" />
+    <Project Path="src/ServerGuard.Api/ServerGuard.Api.csproj" />
+    <Project Path="src/ServerGuard.Core/ServerGuard.Core.csproj" />
+    <Project Path="src/ServerGuard.Infrastructure/ServerGuard.Infrastructure.csproj" />
+    <Project Path="src/ServerGuard.Insights/ServerGuard.Insights.csproj" />
+    <Project Path="src/ServerGuard.Mcp/ServerGuard.Mcp.csproj" />
+    <Project Path="src/ServerGuard.WebFilter/ServerGuard.WebFilter.csproj" />
+    <Project Path="src/ServerGuard.Software/ServerGuard.Software.csproj" />
+    <Project Path="src/ServerGuard.Operations/ServerGuard.Operations.csproj" />
+    <Project Path="src/ServerGuard.Governance/ServerGuard.Governance.csproj" />
+    <Project Path="src/ServerGuard.Network/ServerGuard.Network.csproj" />
+    <Project Path="src/ServerGuard.Platform/ServerGuard.Platform.csproj" />
+    <Project Path="src/ServerGuard.AppControl/ServerGuard.AppControl.csproj" />
+    <Project Path="src/ServerGuard.CredentialProtection/ServerGuard.CredentialProtection.csproj" />
+    <Project Path="src/ServerGuard.Deception/ServerGuard.Deception.csproj" />
+    <Project Path="src/ServerGuard.AttackPaths/ServerGuard.AttackPaths.csproj" />
+    <Project Path="src/ServerGuard.Telemetry/ServerGuard.Telemetry.csproj" />
+    <Project Path="src/ServerGuard.CodeSigning/ServerGuard.CodeSigning.csproj" />
+    <Project Path="src/ServerGuard.ServiceDesk/ServerGuard.ServiceDesk.csproj" />
+    <Project Path="src/ServerGuard.Assets/ServerGuard.Assets.csproj" />
+    <Project Path="src/ServerGuard.ChatApprovals/ServerGuard.ChatApprovals.csproj" />
+    <Project Path="src/ServerGuard.Join/ServerGuard.Join.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/ServerGuard.Core.Tests/ServerGuard.Core.Tests.csproj" />
+  </Folder>
+</Solution>

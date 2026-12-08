@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Asset register (CMDB): every device with its make, model and serial (filled in by the agents from the firmware),
+       purchase date and cost, supplier, warranty end, holder and location, with a history of who held it. Alerts before a
+       warranty ends and when an employee who left still holds a device. Separate module: the core only calls
+       AddServerGuardAssets / MapServerGuardAssets. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>ServerGuard.Assets</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\ServerGuard.Infrastructure\ServerGuard.Infrastructure.csproj" />
+    <ProjectReference Include="..\ServerGuard.Operations\ServerGuard.Operations.csproj" />
+  </ItemGroup>
+
+</Project>

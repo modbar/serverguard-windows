@@ -1,0 +1,132 @@
+import { useMemo, useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useTranslation } from 'react-i18next'
+import {
+  Alert, Box, Button, Card, CardContent, Checkbox, Chip, Collapse, Grid, IconButton, LinearProgress, Stack, Table, TableBody, TableCell,
+  TableContainer, TableHead, TableRow, ToggleButton, ToggleButtonGroup, Typography,
+} from '@mui/material'
+import ExpandIcon from '@mui/icons-material/ExpandMore'
+import { api, type DeviceUpdateRow, type UpdateStatus, type UpdatesOverview } from '../api'
+import { ConfirmDialog, QueryError, fmtDate, useNotify } from '../components/common'
+
+const statusColor: Record<UpdateStatus, 'success' | 'warning' | 'error' | 'info' | 'default'> = {
+  ok: 'success', pending: 'warning', stale: 'error', reboot: 'error', installing: 'info', requested: 'info', unknown: 'default',
+}
+
+type Action = 'install' | 'restart' | 'scan'
+
+export function Updates() {
+  const { t, i18n } = useTranslation()
+  const notify = useNotify()
+  const qc = useQueryClient()
+  const ov = useQuery({ queryKey: ['updates'], queryFn: () => api.get<UpdatesOverview>('/api/updates'), refetchInterval: 30000 })
+  const [filter, setFilter] = useState<'all' | 'attention'>('attention')
+  const [picked, setPicked] = useState<string[]>([])
+  const [open, setOpen] = useState<string | null>(null)
+  const [confirm, setConfirm] = useState<{ action: Action; all: boolean } | null>(null)
+  const act = useMutation({
+    mutationFn: ({ action, all }: { action: Action; all: boolean }) =>
+      api.post<{ count: number }>(`/api/updates/${action}`, { agentIds: all ? null : picked, allWithPending: all }),
+    onSuccess: (r, v) => {
+      notify(t(`upd.done.${v.action}`, { count: r.count })); setConfirm(null); setPicked([])
+      void qc.invalidateQueries({ queryKey: ['updates'] })
+    },
+    onError: e => { setConfirm(null); notify(e.message, 'error') },
+  })
+  const rows = useMemo(() => (ov.data?.rows ?? []).filter(r => filter === 'all' || r.status !== 'ok'), [ov.data, filter])
+  if (ov.isError) return <QueryError error={ov.error} />
+  if (!ov.data) return <LinearProgress />
+  const d = ov.data
+  const toggle = (id: string) => setPicked(p => p.includes(id) ? p.filter(x => x !== id) : [...p, id])
+  const tiles: [string, number, string][] = [
+    ['upd.tile.devices', d.devices, 'text.primary'], ['upd.tile.ok', d.upToDate, 'success.main'], ['upd.tile.pending', d.withPending, 'warning.main'],
+    ['upd.tile.stale', d.stale, 'error.main'], ['upd.tile.reboot', d.rebootPending, 'error.main'],
+  ]
+  return (
+    <Stack spacing={2}>
+      <Typography variant="h5" fontWeight={700}>{t('nav.updates')}</Typography>
+      <Alert severity="info">{t('upd.help')}</Alert>
+      <Grid container spacing={2}>
+        {tiles.map(([k, v, c]) => (
+          <Grid key={k} size={{ xs: 6, md: 2.4 }}>
+            <Card><CardContent>
+              <Typography variant="caption" color="text.secondary">{t(k)}</Typography>
+              <Typography variant="h4" fontWeight={700} color={c}>{v}</Typography>
+            </CardContent></Card>
+          </Grid>
+        ))}
+      </Grid>
+      <Stack direction={{ xs: 'column', md: 'row' }} spacing={1} alignItems={{ md: 'center' }} flexWrap="wrap" useFlexGap>
+        <ToggleButtonGroup exclusive size="small" value={filter} onChange={(_, v) => v && setFilter(v)}>
+          <ToggleButton value="attention">{t('upd.filter.attention')}</ToggleButton>
+          <ToggleButton value="all">{t('upd.filter.all')}</ToggleButton>
+        </ToggleButtonGroup>
+        <Box flexGrow={1} />
+        <Button variant="contained" disabled={d.withPending + d.stale === 0} onClick={() => setConfirm({ action: 'install', all: true })}>{t('upd.installAll')}</Button>
+        <Button color="error" variant="outlined" disabled={d.rebootPending === 0} onClick={() => setConfirm({ action: 'restart', all: true })}>{t('upd.restartAll')}</Button>
+        <Button disabled={picked.length === 0} onClick={() => setConfirm({ action: 'install', all: false })}>{t('upd.installPicked', { count: picked.length })}</Button>
+        <Button disabled={picked.length === 0} onClick={() => act.mutate({ action: 'scan', all: false })}>{t('upd.scanPicked')}</Button>
+      </Stack>
+      {rows.length === 0 ? <Alert severity="success">{t('upd.allGood')}</Alert> : (
+        <TableContainer component={Card}>
+          <Table size="small">
+            <TableHead><TableRow>
+              <TableCell padding="checkbox" />
+              <TableCell>{t('sc.rollout.computer')}</TableCell><TableCell>{t('upd.status')}</TableCell>
+              <TableCell>{t('upd.missing')}</TableCell><TableCell>{t('upd.lastInstalled')}</TableCell><TableCell>{t('upd.lastRun')}</TableCell><TableCell />
+            </TableRow></TableHead>
+            <TableBody>
+              {rows.map(r => <Row key={r.agentId} r={r} picked={picked.includes(r.agentId)} onPick={() => toggle(r.agentId)}
+                open={open === r.agentId} onOpen={() => setOpen(open === r.agentId ? null : r.agentId)} lng={i18n.language} />)}
+            </TableBody>
+          </Table>
+        </TableContainer>
+      )}
+      <ConfirmDialog open={!!confirm} danger={confirm?.action === 'restart'} busy={act.isPending}
+        title={confirm ? t(`upd.confirm.${confirm.action}.title`) : ''} text={confirm ? t(`upd.confirm.${confirm.action}.text`) : ''}
+        onConfirm={() => confirm && act.mutate(confirm)} onClose={() => setConfirm(null)} />
+    </Stack>
+  )
+}
+
+function Row({ r, picked, onPick, open, onOpen, lng }: { r: DeviceUpdateRow; picked: boolean; onPick: () => void; open: boolean; onOpen: () => void; lng: string }) {
+  const { t } = useTranslation()
+  return (
+    <>
+      <TableRow hover>
+        <TableCell padding="checkbox"><Checkbox size="small" checked={picked} onChange={onPick} /></TableCell>
+        <TableCell>
+          <Stack direction="row" spacing={1} alignItems="center">
+            <Box sx={{ width: 8, height: 8, borderRadius: '50%', bgcolor: r.online ? 'success.main' : 'text.disabled' }} />
+            <span>{r.machine}</span>
+          </Stack>
+          <Typography variant="caption" color="text.secondary">{r.os}</Typography>
+        </TableCell>
+        <TableCell><Chip size="small" color={statusColor[r.status]} label={t(`upd.st.${r.status}`)} /></TableCell>
+        <TableCell>{r.pending ?? '—'}</TableCell>
+        <TableCell>{fmtDate(r.lastUpdateInstalled, lng)}{r.daysSinceUpdate !== undefined && r.daysSinceUpdate !== null && <Typography variant="caption" color="text.secondary"> ({t('upd.daysAgo', { n: r.daysSinceUpdate })})</Typography>}</TableCell>
+        <TableCell>
+          {r.lastInstall ? <span>{fmtDate(r.lastInstall.at, lng)} — {t('upd.result', { ok: r.lastInstall.installed, bad: r.lastInstall.failed })}</span> : '—'}
+        </TableCell>
+        <TableCell padding="checkbox">
+          {r.updates.length > 0 && <IconButton size="small" onClick={onOpen}><ExpandIcon sx={{ transform: open ? 'rotate(180deg)' : 'none' }} /></IconButton>}
+        </TableCell>
+      </TableRow>
+      {r.updates.length > 0 && (
+        <TableRow>
+          <TableCell colSpan={7} sx={{ py: 0, borderBottom: open ? undefined : 0 }}>
+            <Collapse in={open} unmountOnExit>
+              <Box component="ul" sx={{ my: 1 }}>
+                {r.updates.map((u, i) => (
+                  <li key={i}><Typography variant="body2" dir="ltr" component="span">{u.title}</Typography>
+                    {u.severity && <Chip size="small" sx={{ mx: 1 }} color={u.severity === 'Critical' ? 'error' : 'default'} label={u.severity} />}</li>
+                ))}
+              </Box>
+              {r.lastInstall?.error && <Alert severity="error" sx={{ mb: 1 }}>{r.lastInstall.error}</Alert>}
+            </Collapse>
+          </TableCell>
+        </TableRow>
+      )}
+    </>
+  )
+}

@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Service desk: SLA targets per priority (business hours, pause while waiting on the employee), automatic escalation,
+       and a knowledge base of solution articles (IT side and employee portal). Builds on the helpdesk tickets of the
+       Governance module. Separate module: the core only calls AddServerGuardServiceDesk / MapServerGuardServiceDesk. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>ServerGuard.ServiceDesk</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\ServerGuard.Infrastructure\ServerGuard.Infrastructure.csproj" />
+    <ProjectReference Include="..\ServerGuard.Governance\ServerGuard.Governance.csproj" />
+  </ItemGroup>
+
+</Project>

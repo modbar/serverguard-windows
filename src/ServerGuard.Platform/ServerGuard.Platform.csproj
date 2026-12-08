@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Platform: scheduled reports (Excel + printable HTML/PDF by email or Telegram), per-branch admins, standby copy on the
+       second DC, Microsoft 365 / Entra ID for joiners and leavers.
+       Separate module: the core only calls AddServerGuardPlatform / MapServerGuardPlatform. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>ServerGuard.Platform</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\ServerGuard.Infrastructure\ServerGuard.Infrastructure.csproj" />
+    <ProjectReference Include="..\ServerGuard.Software\ServerGuard.Software.csproj" />
+    <ProjectReference Include="..\ServerGuard.Operations\ServerGuard.Operations.csproj" />
+    <ProjectReference Include="..\ServerGuard.Governance\ServerGuard.Governance.csproj" />
+    <ProjectReference Include="..\ServerGuard.Network\ServerGuard.Network.csproj" />
+  </ItemGroup>
+
+</Project>

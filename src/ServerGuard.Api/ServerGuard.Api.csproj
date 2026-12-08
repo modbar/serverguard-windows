@@ -1,0 +1,92 @@
+﻿<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <ItemGroup>
+    <ProjectReference Include="..\ServerGuard.Core\ServerGuard.Core.csproj" />
+    <ProjectReference Include="..\ServerGuard.Infrastructure\ServerGuard.Infrastructure.csproj" />
+    <!-- Optional modules: each is wired with two calls in Program.cs -->
+    <ProjectReference Include="..\ServerGuard.Insights\ServerGuard.Insights.csproj" />
+    <ProjectReference Include="..\ServerGuard.Mcp\ServerGuard.Mcp.csproj" />
+    <ProjectReference Include="..\ServerGuard.WebFilter\ServerGuard.WebFilter.csproj" />
+    <ProjectReference Include="..\ServerGuard.Software\ServerGuard.Software.csproj" />
+    <ProjectReference Include="..\ServerGuard.Operations\ServerGuard.Operations.csproj" />
+    <ProjectReference Include="..\ServerGuard.Governance\ServerGuard.Governance.csproj" />
+    <ProjectReference Include="..\ServerGuard.ChatApprovals\ServerGuard.ChatApprovals.csproj" />
+    <ProjectReference Include="..\ServerGuard.Assets\ServerGuard.Assets.csproj" />
+    <ProjectReference Include="..\ServerGuard.ServiceDesk\ServerGuard.ServiceDesk.csproj" />
+    <ProjectReference Include="..\ServerGuard.CodeSigning\ServerGuard.CodeSigning.csproj" />
+    <ProjectReference Include="..\ServerGuard.Telemetry\ServerGuard.Telemetry.csproj" />
+    <ProjectReference Include="..\ServerGuard.AttackPaths\ServerGuard.AttackPaths.csproj" />
+    <ProjectReference Include="..\ServerGuard.Deception\ServerGuard.Deception.csproj" />
+    <ProjectReference Include="..\ServerGuard.CredentialProtection\ServerGuard.CredentialProtection.csproj" />
+    <ProjectReference Include="..\ServerGuard.AppControl\ServerGuard.AppControl.csproj" />
+    <ProjectReference Include="..\ServerGuard.Platform\ServerGuard.Platform.csproj" />
+    <ProjectReference Include="..\ServerGuard.Network\ServerGuard.Network.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.Negotiate" Version="10.0.15" />
+    <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="10.0.15" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UserSecretsId>197c8a6d-88ab-4a11-9192-7706265612f8</UserSecretsId>
+
+    <!-- The program is ServerGuard.exe -->
+    <AssemblyName>ServerGuard</AssemblyName>
+    <RootNamespace>ServerGuard.Api</RootNamespace>
+    <ApplicationIcon>..\..\deploy\assets\serverguard.ico</ApplicationIcon>
+    <Product>ServerGuard</Product>
+    <AssemblyTitle>ServerGuard Management Platform</AssemblyTitle>
+  </PropertyGroup>
+
+  <!--
+    Single-file publish (deploy\Build-Package.ps1):
+      dotnet publish -r win-x64 -p:PublishSingleFile=true -p:SelfContained=true
+    Everything is bundled into ServerGuard.exe. IncludeAllContentForSelfExtract is required because the
+    PowerShell SDK locates its built-in modules on disk. Settings and the dashboard stay next to the EXE
+    so the installer can write appsettings.Production.json and admins can inspect them.
+  -->
+  <PropertyGroup Condition="'$(PublishSingleFile)' == 'true'">
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <IncludeAllContentForSelfExtract>true</IncludeAllContentForSelfExtract>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <DebugType>None</DebugType>
+    <SatelliteResourceLanguages>en;ar</SatelliteResourceLanguages>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Content Update="appsettings*.json" ExcludeFromSingleFile="true" CopyToPublishDirectory="PreserveNewest" />
+    <!-- Local development data must never be published. -->
+    <Content Remove="artifacts\**" />
+    <None Remove="artifacts\**" />
+  </ItemGroup>
+
+  <!--
+    PowerShell looks for its built-in modules (Microsoft.PowerShell.Utility, .Management, ...) in $PSHOME\Modules,
+    where $PSHOME = folder of System.Management.Automation.dll. A RID-specific publish (win-x64) moves that DLL to
+    the app root but leaves the modules under runtimes\win\lib\net10.0\Modules, so every cmdlet fails with
+    "Cannot find the built-in module ... compatible with the 'Core' edition". Relocate them next to the DLL and
+    drop the unused Linux copies. Verified after publish by `ServerGuard.exe doctor` in Build-Package.ps1.
+  -->
+  <Target Name="SgRelocatePowerShellModules" AfterTargets="ComputeResolvedFilesToPublishList" Condition="'$(RuntimeIdentifier)' != ''">
+    <PropertyGroup>
+      <_SgWinModules>runtimes\win\lib\$(TargetFramework)\Modules\</_SgWinModules>
+      <_SgWinPrefixLength>$([MSBuild]::Subtract($(_SgWinModules.Length), 8))</_SgWinPrefixLength>
+    </PropertyGroup>
+    <ItemGroup>
+      <_SgWinModule Include="@(ResolvedFileToPublish)"
+                    Condition="$([System.String]::Copy('%(ResolvedFileToPublish.RelativePath)').Replace('/', '\').StartsWith('$(_SgWinModules)', StringComparison.OrdinalIgnoreCase))" />
+      <_SgUnixFile Include="@(ResolvedFileToPublish)"
+                   Condition="$([System.String]::Copy('%(ResolvedFileToPublish.RelativePath)').Replace('/', '\').StartsWith('runtimes\unix\', StringComparison.OrdinalIgnoreCase))" />
+      <ResolvedFileToPublish Remove="@(_SgWinModule);@(_SgUnixFile)" />
+      <ResolvedFileToPublish Include="@(_SgWinModule)"
+                             RelativePath="$([System.String]::Copy('%(_SgWinModule.RelativePath)').Replace('/', '\').Substring($(_SgWinPrefixLength)))" />
+    </ItemGroup>
+    <Error Condition="'@(_SgWinModule)' == ''" Text="PowerShell built-in modules were not found in the publish list; PowerShell would not work." />
+    <Message Importance="high" Text="ServerGuard: relocated @(_SgWinModule->Count()) PowerShell module files to Modules\" />
+  </Target>
+
+</Project>

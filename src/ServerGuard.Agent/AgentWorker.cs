@@ -1,0 +1,224 @@
+using System.Runtime.Versioning;
+using System.Security.Cryptography;
+using System.Text;
+using ServerGuard.Agent.Activity;
+using ServerGuard.Agent.WebPolicy;
+using ServerGuard.Agent.Software;
+using ServerGuard.Agent.Updates;
+using ServerGuard.Core.Agents;
+
+namespace ServerGuard.Agent;
+
+/// <summary>Reports every N seconds, runs queued commands, sends software inventory when it changes (or daily).</summary>
+[SupportedOSPlatform("windows")]
+public sealed class AgentWorker : Microsoft.Extensions.Hosting.BackgroundService
+{
+    private readonly MetricsCollector _metrics = new();
+    private readonly ActivityCollector _activity = new();
+    private readonly BrowserPolicyWriter _webPolicy = new();
+    private readonly PackageInstaller _software = new();
+    private readonly WindowsUpdater _updates = new();
+    private readonly BitLocker.BitLockerManager _bitlocker = new();
+    private readonly AppControl.AppControlManager _appControl = new();
+    private readonly CredentialProtection.CredentialProtectionManager _credProtect = new();
+    private readonly Telemetry.SysmonManager _sysmon = new();
+    private readonly List<CommandResult> _pendingResults = [];
+    private DefenderStatus? _defender;
+    private DateTimeOffset? _lastUpdate;
+    private DateTimeOffset _statusAt = DateTimeOffset.MinValue;
+    private string? _softwareHash;
+    private DateTimeOffset _softwareSentAt = DateTimeOffset.MinValue;
+    private bool _forceInventory = true;
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        var config = AgentConfig.Load();
+        if (config is null || config.AgentId == Guid.Empty)
+        {
+            AgentLog.Write("Not enrolled. Run: ServerGuard.Agent.exe install --server https://SERVER:8443 --key ENROLLMENT-KEY");
+            return;
+        }
+        AgentLog.Write($"Agent {AgentInfo.Version} started, reporting to {config.ServerUrl}");
+        var client = new ServerClient(config.ServerUrl, config.ServerThumbprint);
+        var secret = config.Secret;
+        var delay = TimeSpan.FromSeconds(Math.Clamp(config.IntervalSeconds, 15, 3600));
+        var failures = 0;
+        var lastSuccess = DateTimeOffset.UtcNow;
+        var lastFailoverTry = DateTimeOffset.MinValue;
+
+        try
+        {
+            while (!stoppingToken.IsCancellationRequested)
+            {
+                try
+                {
+                    var response = await client.ReportAsync(config.AgentId, secret, await BuildReportAsync(stoppingToken), stoppingToken);
+                    lastSuccess = DateTimeOffset.UtcNow;
+                    failures = 0;
+                    delay = await HandleAsync(client, config, secret, response, stoppingToken);
+                    // This server was replaced by its standby: move there (only if it accepts this agent).
+                    if (response.MoveTo is { } move && !AgentFailover.Same(move.Url, config.ServerUrl)
+                        && await TrySwitchAsync(config, secret, move, "the server was replaced", stoppingToken) is { } moved)
+                    {
+                        client.Dispose();
+                        (client, delay) = moved;
+                    }
+                }
+                catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or UnauthorizedAccessException or IOException)
+                {
+                    failures++;
+                    if (failures is 1 or 10 or 100) AgentLog.Write($"Report failed ({failures}x): {ex.Message}");
+                    var now = DateTimeOffset.UtcNow;
+                    if (AgentFailover.ShouldTry(failures, lastSuccess, lastFailoverTry, now) && config.FailoverServers is { Count: > 0 } standbys)
+                    {
+                        lastFailoverTry = now;
+                        foreach (var f in standbys.ToList())
+                            if (await TrySwitchAsync(config, secret, f, $"{config.ServerUrl} not answering since {lastSuccess.LocalDateTime:HH:mm}", stoppingToken) is { } moved)
+                            {
+                                client.Dispose();
+                                (client, delay) = moved;
+                                failures = 0;
+                                lastSuccess = DateTimeOffset.UtcNow;
+                                break;
+                            }
+                    }
+                }
+                // Back off up to 10 minutes while the server is unreachable.
+                var wait = failures == 0 ? delay : TimeSpan.FromSeconds(Math.Min(600, delay.TotalSeconds * Math.Min(failures, 10)));
+                try { await Task.Delay(wait, stoppingToken); } catch (OperationCanceledException) { break; }
+            }
+        }
+        finally
+        {
+            client.Dispose();
+            _activity.Dispose();
+        }
+    }
+
+    /// <summary>Everything done after a report was accepted; returns the next interval.</summary>
+    private async Task<TimeSpan> HandleAsync(ServerClient client, AgentConfig config, string secret, ReportResponse response, CancellationToken stoppingToken)
+    {
+        _pendingResults.Clear();
+        _activity.Acknowledge();
+        _activity.Apply(response.Activity);
+        if (response.Failover is { } list && !AgentFailover.Same(list, config.FailoverServers))
+        {
+            config.FailoverServers = [.. list];
+            config.Save();
+            AgentLog.Write(list.Count == 0 ? "No standby server any more." : $"Standby server(s): {string.Join(", ", list.Select(f => f.Url))}");
+        }
+        await SyncWebPolicyAsync(client, config.AgentId, secret, stoppingToken);
+        _software.Tick(client, config.AgentId, secret, DomainUsers(), stoppingToken); // background, every 5 minutes
+        _updates.Tick(client, config.AgentId, secret, stoppingToken);   // background, every 5 minutes
+        _bitlocker.Tick(client, config.AgentId, secret, stoppingToken); // background, every 5 minutes
+        _appControl.Tick(client, config.AgentId, secret, stoppingToken); // background, every 5 minutes
+        _credProtect.Tick(client, config.AgentId, secret, stoppingToken); // background, every 10 minutes
+        _sysmon.Tick(client, config.AgentId, secret, stoppingToken);      // background, every 5 minutes
+        foreach (var cmd in response.Commands)
+        {
+            AgentLog.Write($"Command {cmd.Type} from {cmd.CreatedBy}");
+            if (cmd.Type == AgentCommandTypes.Inventory) _forceInventory = true;
+            _pendingResults.Add(await Probes.ExecuteAsync(cmd, stoppingToken));
+        }
+        return TimeSpan.FromSeconds(Math.Clamp(response.IntervalSeconds, 15, 3600));
+    }
+
+    /// <summary>
+    /// Reports to another server; if it accepts this agent (it has this agent's record: it is the activated standby), it becomes
+    /// the agent's server from now on. A standby that has not taken over does not know the agent and refuses.
+    /// </summary>
+    private async Task<(ServerClient Client, TimeSpan Delay)?> TrySwitchAsync(AgentConfig config, string secret, FailoverServer target, string why, CancellationToken ct)
+    {
+        var next = new ServerClient(target.Url, target.Thumbprint);
+        try
+        {
+            var response = await next.ReportAsync(config.AgentId, secret, await BuildReportAsync(ct), ct);
+            AgentLog.Write($"Switched to {target.Url} ({why}).");
+            config.ServerUrl = target.Url;
+            config.ServerThumbprint = target.Thumbprint;
+            config.FailoverServers = response.Failover is { } f ? [.. f] : [];
+            config.Save();
+            var delay = await HandleAsync(next, config, secret, response, ct);
+            return (next, delay);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or UnauthorizedAccessException or IOException)
+        {
+            AgentLog.Write($"Standby {target.Url} not available: {ex.Message}");
+            next.Dispose();
+            return null;
+        }
+    }
+
+    /// <summary>Website policy for the domain users signed in here (local accounts such as the local administrator are not filtered).</summary>
+    private async Task SyncWebPolicyAsync(ServerClient client, Guid agentId, string secret, CancellationToken ct)
+    {
+        try
+        {
+            var users = DomainUsers();
+            var policy = await client.GetWebPolicyAsync(agentId, secret, users, ct);
+            if (policy is null) return;
+            if (_webPolicy.Apply(policy) is { } summary) AgentLog.Write($"Web policy ({policy.Mode}): {summary}");
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            AgentLog.Write($"Web policy sync failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>Signed-in domain users (local accounts such as the local administrator are left out).</summary>
+    private static List<string> DomainUsers() => MetricsCollector.LoggedOnUsers()
+        .Where(u => u.Contains('\\') && !u.StartsWith(Environment.MachineName + "\\", StringComparison.OrdinalIgnoreCase)).ToList();
+
+    private async Task<AgentReport> BuildReportAsync(CancellationToken ct)
+    {
+        if (DateTimeOffset.UtcNow - _statusAt > TimeSpan.FromMinutes(15))
+        {
+            (_defender, _lastUpdate) = await Probes.StatusAsync(ct);
+            _statusAt = DateTimeOffset.UtcNow;
+        }
+
+        IReadOnlyList<SoftwareItem>? software = null;
+        HardwareInfo? hardware = null;
+        if (_forceInventory || DateTimeOffset.UtcNow - _softwareSentAt > TimeSpan.FromHours(6))
+        {
+            var list = MetricsCollector.Software();
+            var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\n', list.Select(s => $"{s.Name}|{s.Version}")))));
+            if (_forceInventory || hash != _softwareHash || DateTimeOffset.UtcNow - _softwareSentAt > TimeSpan.FromHours(24))
+            {
+                software = list;
+                try { hardware = Hardware.Read(); }
+                catch (Exception ex) when (ex is not OutOfMemoryException) { AgentLog.Write($"Hardware read failed: {ex.Message}"); }
+                _softwareHash = hash;
+                _softwareSentAt = DateTimeOffset.UtcNow;
+            }
+            _forceInventory = false;
+        }
+
+        try { _activity.Poll(); }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { AgentLog.Write($"Activity poll failed: {ex.Message}"); }
+        var (activity, dropped) = _activity.NextBatch();
+
+        var (os, build) = MetricsCollector.OsInfo();
+        var (memTotal, memUsed) = MetricsCollector.Memory();
+        return new AgentReport
+        {
+            MachineName = Environment.MachineName,
+            Domain = Environment.UserDomainName,
+            Os = os, OsBuild = build, AgentVersion = AgentInfo.Version,
+            BootTimeUtc = MetricsCollector.BootTime(),
+            CpuPercent = _metrics.CpuPercent(),
+            MemoryTotalBytes = memTotal, MemoryUsedBytes = memUsed,
+            Disks = MetricsCollector.Disks(),
+            IpAddresses = MetricsCollector.IpAddresses(),
+            LoggedOnUsers = MetricsCollector.LoggedOnUsers(),
+            TopProcesses = MetricsCollector.TopProcesses(),
+            Defender = _defender, LastUpdateInstalled = _lastUpdate,
+            RebootPending = MetricsCollector.RebootPending(),
+            Software = software,
+            Hardware = hardware,
+            Results = [.. _pendingResults],
+            Activity = activity.Count > 0 ? activity : null,
+            ActivityDropped = dropped,
+        };
+    }
+}

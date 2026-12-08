@@ -1,0 +1,14 @@
+<Project>
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!-- NU1900 = vulnerability feed unreachable (offline build). Real findings (NU1901-1904) stay errors. -->
+    <WarningsNotAsErrors>$(WarningsNotAsErrors);NU1900</WarningsNotAsErrors>
+    <Company>ServerGuard</Company>
+    <Product>ServerGuard</Product>
+    <Version>1.11.0</Version>
+  </PropertyGroup>
+</Project>

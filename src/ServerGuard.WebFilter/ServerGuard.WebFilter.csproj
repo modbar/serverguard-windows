@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Website policy (default deny + allow-lists + requests). Separate module: the core only calls
+       AddServerGuardWebFilter / MapServerGuardWebFilter; the agent applies the policy to the browsers. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>ServerGuard.WebFilter</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\ServerGuard.Infrastructure\ServerGuard.Infrastructure.csproj" />
+    <ProjectReference Include="..\ServerGuard.Insights\ServerGuard.Insights.csproj" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,172 @@
+using ServerGuard.Core.Operations;
+using ServerGuard.Infrastructure.Agents;
+using ServerGuard.Infrastructure.Monitoring;
+using ServerGuard.Infrastructure.Storage;
+
+namespace ServerGuard.Operations.Updates;
+
+public sealed class DeviceUpdateState
+{
+    public string Machine { get; set; } = "";
+    public int? Pending { get; set; }
+    public List<PendingUpdate> Updates { get; set; } = [];
+    public DateTimeOffset? ScanUtc { get; set; }
+    public UpdateInstallResult? LastInstall { get; set; }
+    public bool Installing { get; set; }
+    public DateTimeOffset? InstallRequestedUtc { get; set; }
+    public string? InstallRequestedBy { get; set; }
+    public DateTimeOffset? InstallPickedUtc { get; set; }
+    public bool ScanRequested { get; set; }
+    public DateTimeOffset? ReportedUtc { get; set; }
+}
+
+public static class UpdateStatuses
+{
+    public const string Installing = "installing";
+    public const string Requested = "requested";
+    public const string Reboot = "reboot";
+    public const string Pending = "pending";
+    public const string Stale = "stale";
+    public const string Ok = "ok";
+    public const string Unknown = "unknown";
+}
+
+public sealed record DeviceUpdateRow(
+    Guid AgentId, string Machine, bool Online, string? Os, DateTimeOffset? LastUpdateInstalled, int? DaysSinceUpdate, bool RebootPending,
+    int? Pending, IReadOnlyList<PendingUpdate> Updates, DateTimeOffset? ScanUtc, UpdateInstallResult? LastInstall, DateTimeOffset? InstallRequestedUtc,
+    string Status);
+
+public sealed record UpdatesOverview(int Devices, int UpToDate, int WithPending, int Stale, int RebootPending, IReadOnlyList<DeviceUpdateRow> Rows);
+
+public sealed record UpdateRequest(IReadOnlyList<Guid>? AgentIds, bool AllWithPending = false);
+
+/// <summary>Windows Update across the agents: who is behind, install now, restart the ones waiting for a restart.</summary>
+public sealed class UpdatesService(AgentRegistry agents, AlertService alerts, TimeProvider clock)
+{
+    public const int StaleDays = 30;
+    private readonly string _file = JsonFile.PathOf("operations", "updates.json");
+    private readonly Lock _gate = new();
+    private Dictionary<string, DeviceUpdateState>? _states;
+
+    private Dictionary<string, DeviceUpdateState> States =>
+        _states ??= (JsonFile.Load<List<DeviceUpdateState>>(_file) ?? []).ToDictionary(s => s.Machine, StringComparer.OrdinalIgnoreCase);
+
+    private void Save() => JsonFile.Save(_file, States.Values.ToList());
+
+    private DeviceUpdateState For(string machine) =>
+        States.TryGetValue(machine, out var s) ? s : States[machine] = new DeviceUpdateState { Machine = machine };
+
+    /// <summary>The single status shown for a computer, most urgent first (pure, unit-tested).</summary>
+    public static string Classify(DeviceUpdateState? s, DateTimeOffset? lastInstalled, bool rebootPending, DateTimeOffset now)
+    {
+        if (s is { Installing: true }) return UpdateStatuses.Installing;
+        if (s is { InstallRequestedUtc: not null, InstallPickedUtc: null }) return UpdateStatuses.Requested;
+        if (rebootPending) return UpdateStatuses.Reboot;
+        if (s?.Pending > 0) return UpdateStatuses.Pending;
+        if (lastInstalled is { } d && now - d > TimeSpan.FromDays(StaleDays)) return UpdateStatuses.Stale;
+        if (s?.Pending == 0) return UpdateStatuses.Ok;
+        return lastInstalled is null ? UpdateStatuses.Unknown : UpdateStatuses.Ok;
+    }
+
+    public AgentUpdateOrders Orders(string machine)
+    {
+        lock (_gate)
+        {
+            var s = For(machine);
+            var install = s is { InstallRequestedUtc: not null, InstallPickedUtc: null };
+            var scan = s.ScanRequested;
+            if (install) s.InstallPickedUtc = clock.GetUtcNow();
+            s.ScanRequested = false;
+            if (install || scan) Save();
+            return new AgentUpdateOrders(install, scan);
+        }
+    }
+
+    public void Accept(string machine, AgentUpdateReport r)
+    {
+        UpdateInstallResult? newResult = null;
+        lock (_gate)
+        {
+            var s = For(machine);
+            if (r.LastInstall is { } li && li.At != s.LastInstall?.At) newResult = li;
+            s.Pending = r.Pending ?? s.Pending;
+            s.Updates = (r.Updates ?? s.Updates).Take(50).ToList();
+            s.ScanUtc = r.ScanUtc ?? s.ScanUtc;
+            s.LastInstall = r.LastInstall ?? s.LastInstall;
+            s.Installing = r.Installing;
+            s.ReportedUtc = clock.GetUtcNow();
+            if (!r.Installing && newResult is not null) { s.InstallRequestedUtc = null; s.InstallPickedUtc = null; s.InstallRequestedBy = null; }
+            Save();
+        }
+        if (newResult is { } n)
+        {
+            var key = $"updates-failed:{machine.ToUpperInvariant()}";
+            if (n.Failed > 0 || n.Error is not null)
+                alerts.Raise(key, Severity.Warning, "updates", $"Windows Update failed on {machine}", n.Error ?? $"{n.Failed} update(s) failed, {n.Installed} installed.", machine);
+            else alerts.Resolve(key);
+        }
+    }
+
+    public UpdatesOverview Overview()
+    {
+        var now = clock.GetUtcNow();
+        Dictionary<string, DeviceUpdateState> snapshot;
+        lock (_gate) snapshot = new(States, StringComparer.OrdinalIgnoreCase);
+        var rows = agents.List().Select(a =>
+        {
+            var s = snapshot.GetValueOrDefault(a.MachineName);
+            var status = Classify(s, a.LastUpdateInstalled, a.RebootPending, now);
+            return new DeviceUpdateRow(a.Id, a.MachineName, a.Online, a.Os, a.LastUpdateInstalled,
+                a.LastUpdateInstalled is { } d ? (int)(now - d).TotalDays : null, a.RebootPending,
+                s?.Pending, s?.Updates ?? [], s?.ScanUtc, s?.LastInstall, s?.InstallRequestedUtc, status);
+        }).OrderBy(r => Array.IndexOf([UpdateStatuses.Reboot, UpdateStatuses.Stale, UpdateStatuses.Pending, UpdateStatuses.Installing, UpdateStatuses.Requested, UpdateStatuses.Unknown, UpdateStatuses.Ok], r.Status))
+          .ThenBy(r => r.Machine, StringComparer.OrdinalIgnoreCase).ToList();
+        return new UpdatesOverview(rows.Count, rows.Count(r => r.Status == UpdateStatuses.Ok), rows.Count(r => r.Pending > 0),
+            rows.Count(r => r.DaysSinceUpdate > StaleDays), rows.Count(r => r.RebootPending), rows);
+    }
+
+    private IReadOnlyList<Guid> Pick(UpdateRequest req, Func<DeviceUpdateRow, bool> all) =>
+        req.AllWithPending ? Overview().Rows.Where(all).Select(r => r.AgentId).ToList() : (req.AgentIds ?? []).Distinct().ToList();
+
+    /// <summary>Asks the agents to install all missing updates now (no automatic restart).</summary>
+    public int RequestInstall(UpdateRequest req, string actor)
+    {
+        var ids = Pick(req, r => r.Pending > 0 || r.Status == UpdateStatuses.Stale);
+        var n = 0;
+        lock (_gate)
+        {
+            foreach (var id in ids)
+            {
+                if (agents.Get(id) is not { } a) continue;
+                var s = For(a.MachineName);
+                s.InstallRequestedUtc = clock.GetUtcNow();
+                s.InstallRequestedBy = actor;
+                s.InstallPickedUtc = null;
+                n++;
+            }
+            Save();
+        }
+        return n;
+    }
+
+    public int RequestScan(UpdateRequest req)
+    {
+        var ids = Pick(req, _ => true);
+        lock (_gate)
+        {
+            foreach (var id in ids) if (agents.Get(id) is { } a) For(a.MachineName).ScanRequested = true;
+            Save();
+        }
+        return ids.Count;
+    }
+
+    /// <summary>Restarts the computers that wait for a restart (users get a 1-minute warning from the agent).</summary>
+    public int RestartPending(UpdateRequest req, string actor)
+    {
+        var ids = Pick(req, r => r.RebootPending);
+        var n = 0;
+        foreach (var id in ids)
+            if (agents.Get(id) is not null) { agents.Queue(id, Core.Agents.AgentCommandTypes.Restart, null, actor); n++; }
+        return n;
+    }
+}

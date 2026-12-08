@@ -1,0 +1,45 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="coverlet.collector" Version="6.0.4" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\ServerGuard.Core\ServerGuard.Core.csproj" />
+    <ProjectReference Include="..\..\src\ServerGuard.Infrastructure\ServerGuard.Infrastructure.csproj" />
+    <ProjectReference Include="..\..\src\ServerGuard.Agent\ServerGuard.Agent.csproj" />
+    <ProjectReference Include="..\..\src\ServerGuard.Join\ServerGuard.Join.csproj" />
+    <ProjectReference Include="..\..\src\ServerGuard.Insights\ServerGuard.Insights.csproj" />
+    <ProjectReference Include="..\..\src\ServerGuard.Mcp\ServerGuard.Mcp.csproj" />
+    <ProjectReference Include="..\..\src\ServerGuard.WebFilter\ServerGuard.WebFilter.csproj" />
+    <ProjectReference Include="..\..\src\ServerGuard.Software\ServerGuard.Software.csproj" />
+    <ProjectReference Include="..\..\src\ServerGuard.Operations\ServerGuard.Operations.csproj" />
+    <ProjectReference Include="..\..\src\ServerGuard.Governance\ServerGuard.Governance.csproj" />
+    <ProjectReference Include="..\..\src\ServerGuard.ChatApprovals\ServerGuard.ChatApprovals.csproj" />
+    <ProjectReference Include="..\..\src\ServerGuard.Assets\ServerGuard.Assets.csproj" />
+    <ProjectReference Include="..\..\src\ServerGuard.ServiceDesk\ServerGuard.ServiceDesk.csproj" />
+    <ProjectReference Include="..\..\src\ServerGuard.CodeSigning\ServerGuard.CodeSigning.csproj" />
+    <ProjectReference Include="..\..\src\ServerGuard.Telemetry\ServerGuard.Telemetry.csproj" />
+    <ProjectReference Include="..\..\src\ServerGuard.AttackPaths\ServerGuard.AttackPaths.csproj" />
+    <ProjectReference Include="..\..\src\ServerGuard.Deception\ServerGuard.Deception.csproj" />
+    <ProjectReference Include="..\..\src\ServerGuard.CredentialProtection\ServerGuard.CredentialProtection.csproj" />
+    <ProjectReference Include="..\..\src\ServerGuard.AppControl\ServerGuard.AppControl.csproj" />
+    <ProjectReference Include="..\..\src\ServerGuard.Platform\ServerGuard.Platform.csproj" />
+    <ProjectReference Include="..\..\src\ServerGuard.Network\ServerGuard.Network.csproj" />
+  </ItemGroup>
+
+</Project>

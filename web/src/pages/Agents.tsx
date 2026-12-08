@@ -1,0 +1,270 @@
+import { useMemo, useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useTranslation } from 'react-i18next'
+import { useNavigate } from 'react-router-dom'
+import {
+  Alert, Box, Button, Card, CardContent, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Grid,
+  InputAdornment, LinearProgress, MenuItem, Stack, Tab, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, Tabs,
+  TextField, Tooltip, Typography,
+} from '@mui/material'
+import SearchIcon from '@mui/icons-material/Search'
+import KeyIcon from '@mui/icons-material/VpnKey'
+import DeleteIcon from '@mui/icons-material/DeleteOutline'
+import CircleIcon from '@mui/icons-material/Circle'
+import { Area, AreaChart, ResponsiveContainer, Tooltip as ChartTooltip, XAxis, YAxis } from 'recharts'
+import type { Me } from '../api'
+import { api, formatBytes, type AgentDetail, type AgentSummary, type Enrollment } from '../api'
+import { can } from '../perm'
+import { ConfirmDialog, CopyField, fmtDate, useNotify } from '../components/common'
+
+const COMMANDS = ['gpupdate', 'defender-quick-scan', 'defender-full-scan', 'defender-update', 'inventory', 'message', 'restart', 'shutdown'] as const
+
+export function Agents({ me }: { me: Me }) {
+  const { t, i18n } = useTranslation()
+  const agents = useQuery({ queryKey: ['agents'], queryFn: () => api.get<AgentSummary[]>('/api/agents'), refetchInterval: 20_000 })
+  const [search, setSearch] = useState('')
+  const [open, setOpen] = useState<string | null>(null)
+  const [enroll, setEnroll] = useState(false)
+  const admin = can(me.roles, 'manageDomain')
+
+  const rows = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    return (agents.data ?? []).filter(a => !q || [a.machineName, a.os, a.lastIp, ...a.loggedOnUsers].some(v => v?.toLowerCase().includes(q)))
+  }, [agents.data, search])
+  const pct = (v?: number) => (v === undefined || v === null ? '—' : `${v.toFixed(0)}%`)
+
+  return (
+    <Stack spacing={2}>
+      <Stack direction={{ xs: 'column', md: 'row' }} spacing={1} alignItems={{ md: 'center' }}>
+        <TextField size="small" placeholder={t('common.search')} value={search} onChange={e => setSearch(e.target.value)}
+          slotProps={{ input: { startAdornment: <InputAdornment position="start"><SearchIcon /></InputAdornment> } }} />
+        {agents.data && <Chip label={`${agents.data.filter(a => a.online).length} / ${agents.data.length} ${t('dash.online')}`} />}
+        <Box sx={{ flexGrow: 1 }} />
+        {admin && <Button variant="contained" startIcon={<KeyIcon />} onClick={() => setEnroll(true)}>{t('agents.addDevices')}</Button>}
+      </Stack>
+      {agents.data?.length === 0 && <Alert severity="info">{t('agents.none')}</Alert>}
+      <Card>
+        <TableContainer>
+          <Table size="small">
+            <TableHead>
+              <TableRow>
+                <TableCell>{t('devices.name')}</TableCell><TableCell>{t('agents.user')}</TableCell><TableCell>CPU</TableCell>
+                <TableCell>RAM</TableCell><TableCell>{t('agents.disk')}</TableCell><TableCell>Defender</TableCell>
+                <TableCell>{t('agents.lastUpdate')}</TableCell><TableCell>{t('agents.lastSeen')}</TableCell>
+              </TableRow>
+            </TableHead>
+            <TableBody>
+              {rows.map(a => {
+                const def = a.defender
+                const defOk = def && def.realTimeProtection && def.activeThreats === 0 && def.signatureAgeDays <= 3
+                return (
+                  <TableRow key={a.id} hover sx={{ cursor: 'pointer' }} onClick={() => setOpen(a.id)}>
+                    <TableCell>
+                      <Stack direction="row" spacing={1} alignItems="center">
+                        <CircleIcon sx={{ fontSize: 10 }} color={a.online ? 'success' : 'disabled'} />
+                        <Box>
+                          <Typography variant="body2" fontWeight={600} sx={{ direction: 'ltr' }}>{a.machineName}</Typography>
+                          <Typography variant="caption" color="text.secondary">{a.os}</Typography>
+                        </Box>
+                        {a.rebootPending && <Chip size="small" color="warning" variant="outlined" label={t('dash.reboot')} />}
+                      </Stack>
+                    </TableCell>
+                    <TableCell sx={{ direction: 'ltr' }}>{a.loggedOnUsers.join(', ') || '—'}</TableCell>
+                    <TableCell>{pct(a.cpuPercent)}</TableCell>
+                    <TableCell>{pct(a.memoryPercent)}</TableCell>
+                    <TableCell sx={{ color: (a.worstDiskPercent ?? 0) > 90 ? 'error.main' : undefined }}>{pct(a.worstDiskPercent)}</TableCell>
+                    <TableCell>
+                      {!def ? '—' : <Chip size="small" color={defOk ? 'success' : 'error'} variant={defOk ? 'outlined' : 'filled'}
+                        label={def.activeThreats > 0 ? `${def.activeThreats} ${t('agents.threats')}` : !def.realTimeProtection ? t('agents.rtOff') : `${def.signatureAgeDays}d`} />}
+                    </TableCell>
+                    <TableCell sx={{ whiteSpace: 'nowrap' }}>{fmtDate(a.lastUpdateInstalled, i18n.language)}</TableCell>
+                    <TableCell sx={{ whiteSpace: 'nowrap' }}>{fmtDate(a.lastSeenUtc, i18n.language)}</TableCell>
+                  </TableRow>
+                )
+              })}
+            </TableBody>
+          </Table>
+        </TableContainer>
+      </Card>
+      {open && <AgentDialog id={open} manage={can(me.roles, 'manageDirectory')} activity={can(me.roles, 'viewActivity')} onClose={() => setOpen(null)} />}
+      {enroll && <EnrollDialog onClose={() => setEnroll(false)} />}
+    </Stack>
+  )
+}
+
+function AgentDialog({ id, manage, activity, onClose }: { id: string; manage: boolean; activity: boolean; onClose: () => void }) {
+  const navigate = useNavigate()
+  const { t, i18n } = useTranslation()
+  const qc = useQueryClient()
+  const notify = useNotify()
+  const detail = useQuery({ queryKey: ['agent', id], queryFn: () => api.get<AgentDetail>(`/api/agents/${id}`), refetchInterval: 15_000 })
+  const [tab, setTab] = useState(0)
+  const [cmd, setCmd] = useState<string>('gpupdate')
+  const [message, setMessage] = useState('')
+  const [confirm, setConfirm] = useState(false)
+  const [remove, setRemove] = useState(false)
+  const [swSearch, setSwSearch] = useState('')
+
+  const send = useMutation({
+    mutationFn: () => api.post(`/api/agents/${id}/commands`, { type: cmd, argument: cmd === 'message' ? message : null }),
+    onSuccess: () => { setConfirm(false); notify(t('agents.queued')); void qc.invalidateQueries({ queryKey: ['agent', id] }) },
+    onError: e => { setConfirm(false); notify(e.message, 'error') },
+  })
+  const del = useMutation({
+    mutationFn: () => api.del(`/api/agents/${id}`),
+    onSuccess: () => { void qc.invalidateQueries({ queryKey: ['agents'] }); onClose() },
+  })
+  const d = detail.data
+  const s = d?.summary
+
+  return (
+    <Dialog open onClose={onClose} maxWidth="md" fullWidth>
+      <DialogTitle sx={{ direction: 'ltr', textAlign: 'start' }}>{s?.machineName ?? '…'} <Typography component="span" color="text.secondary">{s?.os}</Typography></DialogTitle>
+      <DialogContent>
+        {!d ? <LinearProgress /> : (
+          <>
+            <Tabs value={tab} onChange={(_, v) => setTab(v)} sx={{ mb: 2 }}>
+              <Tab label={t('agents.tabHealth')} /><Tab label={t('agents.tabSoftware', { n: d.software.length })} /><Tab label={t('agents.tabCommands')} />
+            </Tabs>
+            {tab === 0 && (
+              <Stack spacing={2}>
+                <Box sx={{ height: 180, direction: 'ltr' }}>
+                  <ResponsiveContainer>
+                    <AreaChart data={d.history.map(p => ({ ...p, time: new Date(p.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }))}>
+                      <XAxis dataKey="time" fontSize={11} minTickGap={30} /><YAxis domain={[0, 100]} unit="%" width={40} fontSize={11} /><ChartTooltip />
+                      <Area dataKey="cpu" name="CPU" stroke="#1565c0" fill="#1565c0" fillOpacity={0.2} isAnimationActive={false} />
+                      <Area dataKey="memoryPercent" name="RAM" stroke="#00897b" fill="#00897b" fillOpacity={0.15} isAnimationActive={false} />
+                    </AreaChart>
+                  </ResponsiveContainer>
+                </Box>
+                <Grid container spacing={2}>
+                  <Grid size={{ xs: 12, sm: 6 }}>
+                    <Typography variant="caption" color="text.secondary">IP</Typography>
+                    <Typography sx={{ direction: 'ltr' }}>{d.report?.ipAddresses.join(', ')}</Typography>
+                    <Typography variant="caption" color="text.secondary">{t('agents.boot')}</Typography>
+                    <Typography>{fmtDate(d.report?.bootTimeUtc, i18n.language)}</Typography>
+                    <Typography variant="caption" color="text.secondary">Defender</Typography>
+                    <Typography>{s?.defender ? `${s.defender.realTimeProtection ? '✓' : '✗'} RT · ${t('agents.sigAge', { n: s.defender.signatureAgeDays })} · ${s.defender.signatureVersion ?? ''}` : '—'}</Typography>
+                  </Grid>
+                  <Grid size={{ xs: 12, sm: 6 }}>
+                    {d.report?.disks.map(x => {
+                      const used = 1 - x.freeBytes / x.totalBytes
+                      return (
+                        <Box key={x.name} sx={{ mb: 1 }}>
+                          <Typography variant="body2">{x.name} — {formatBytes(x.freeBytes)} {t('dashboard.free')}</Typography>
+                          <LinearProgress variant="determinate" value={used * 100} color={used > 0.9 ? 'error' : 'primary'} sx={{ height: 6, borderRadius: 3 }} />
+                        </Box>
+                      )
+                    })}
+                    <Typography variant="caption" color="text.secondary">{t('agents.topProcesses')}</Typography>
+                    {d.report?.topProcesses.map(p => <Typography key={p.pid} variant="body2" sx={{ direction: 'ltr' }}>{p.name} — {formatBytes(p.memoryBytes)}</Typography>)}
+                  </Grid>
+                </Grid>
+              </Stack>
+            )}
+            {tab === 1 && (
+              <Stack spacing={1}>
+                <TextField size="small" placeholder={t('common.search')} value={swSearch} onChange={e => setSwSearch(e.target.value)} />
+                <Typography variant="caption" color="text.secondary">{fmtDate(d.softwareUpdatedUtc, i18n.language)}</Typography>
+                <TableContainer sx={{ maxHeight: 380 }}>
+                  <Table size="small" stickyHeader>
+                    <TableBody>
+                      {d.software.filter(x => !swSearch || x.name.toLowerCase().includes(swSearch.toLowerCase())).map(x => (
+                        <TableRow key={`${x.name}|${x.version}`}>
+                          <TableCell sx={{ direction: 'ltr' }}>{x.name}</TableCell><TableCell sx={{ direction: 'ltr' }}>{x.version}</TableCell>
+                          <TableCell sx={{ direction: 'ltr' }}>{x.publisher}</TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </TableContainer>
+              </Stack>
+            )}
+            {tab === 2 && (
+              <Stack spacing={2}>
+                {manage && (
+                  <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
+                    <TextField select size="small" value={cmd} onChange={e => setCmd(e.target.value)} sx={{ minWidth: 220 }}>
+                      {COMMANDS.map(c => <MenuItem key={c} value={c}>{t(`agents.cmd.${c}`)}</MenuItem>)}
+                    </TextField>
+                    {cmd === 'message' && <TextField size="small" fullWidth placeholder={t('agents.messagePlaceholder')} value={message}
+                      onChange={e => setMessage(e.target.value)} slotProps={{ htmlInput: { maxLength: 250 } }} />}
+                    <Button variant="contained" disabled={cmd === 'message' && !message} onClick={() => setConfirm(true)}>{t('agents.send')}</Button>
+                  </Stack>
+                )}
+                <Typography variant="caption" color="text.secondary">{t('agents.commandsHelp')}</Typography>
+                <Table size="small">
+                  <TableBody>
+                    {d.pending.map(p => (
+                      <TableRow key={p.id}><TableCell>{t(`agents.cmd.${p.type}`, { defaultValue: p.type })}</TableCell><TableCell>{p.createdBy}</TableCell>
+                        <TableCell colSpan={2}><Chip size="small" label={t('agents.waiting')} /></TableCell></TableRow>
+                    ))}
+                    {d.commands.map(c => (
+                      <TableRow key={c.command.id}>
+                        <TableCell>{t(`agents.cmd.${c.command.type}`, { defaultValue: c.command.type })}</TableCell>
+                        <TableCell>{c.command.createdBy}</TableCell>
+                        <TableCell sx={{ whiteSpace: 'nowrap' }}>{fmtDate(c.command.createdUtc, i18n.language)}</TableCell>
+                        <TableCell>{c.result ? <Tooltip title={c.result.output}><Chip size="small" color={c.result.success ? 'success' : 'error'}
+                          label={c.result.success ? t('audit.ok') : t('audit.failed')} /></Tooltip> : <Chip size="small" label={t('agents.sent')} />}</TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </Stack>
+            )}
+          </>
+        )}
+      </DialogContent>
+      <DialogActions>
+        {manage && <Button color="error" startIcon={<DeleteIcon />} onClick={() => setRemove(true)}>{t('agents.remove')}</Button>}
+        <Box sx={{ flexGrow: 1 }} />
+        {activity && s && <Button onClick={() => navigate(`/activity?machine=${encodeURIComponent(s.machineName)}`)}>{t('nav.activity')}</Button>}
+        <Button onClick={onClose}>{t('common.close')}</Button>
+      </DialogActions>
+      <ConfirmDialog open={confirm} danger={cmd === 'restart' || cmd === 'shutdown'} busy={send.isPending} title={t(`agents.cmd.${cmd}`)}
+        text={t('agents.confirmCmd', { cmd: t(`agents.cmd.${cmd}`), pc: s?.machineName })} onConfirm={() => send.mutate()} onClose={() => setConfirm(false)} />
+      <ConfirmDialog open={remove} danger busy={del.isPending} title={t('agents.remove')} text={t('agents.removeConfirm', { pc: s?.machineName })}
+        onConfirm={() => del.mutate()} onClose={() => setRemove(false)} />
+    </Dialog>
+  )
+}
+
+function EnrollDialog({ onClose }: { onClose: () => void }) {
+  const { t } = useTranslation()
+  const qc = useQueryClient()
+  const e = useQuery({ queryKey: ['enrollment'], queryFn: () => api.get<Enrollment>('/api/agents/enrollment') })
+  const rotate = useMutation({ mutationFn: () => api.post('/api/agents/enrollment/rotate'), onSuccess: () => void qc.invalidateQueries({ queryKey: ['enrollment'] }) })
+  const gpo = e.data && `$dir = "$env:TEMP\\sg"; New-Item -ItemType Directory -Force $dir | Out-Null
+${e.data.thumbprint ? `[Net.ServicePointManager]::ServerCertificateValidationCallback = { param($s, $c) $c.GetCertHashString() -eq '${e.data.thumbprint}' }
+` : ''}(New-Object Net.WebClient).DownloadFile("${e.data.download}", "$dir\\ServerGuard.Agent.exe")
+& "$dir\\ServerGuard.Agent.exe" install --server ${e.data.server} --key ${e.data.key}${e.data.thumbprint ? ` --thumbprint ${e.data.thumbprint}` : ''}`
+  return (
+    <Dialog open onClose={onClose} maxWidth="md" fullWidth>
+      <DialogTitle>{t('agents.addDevices')}</DialogTitle>
+      <DialogContent>
+        {e.isError && <Alert severity="error">{e.error.message}</Alert>}
+        {e.data && (
+          <Stack spacing={2} sx={{ mt: 1 }}>
+            <Alert severity="info">{t('agents.enrollHelp')}</Alert>
+            <Typography variant="subtitle2">1. {t('agents.step1')}</Typography>
+            <CopyField value={e.data.download} />
+            <Typography variant="subtitle2">2. {t('agents.step2')}</Typography>
+            <CopyField value={e.data.command} />
+            <Typography variant="subtitle2">{t('agents.gpoTitle')}</Typography>
+            <Typography variant="body2" color="text.secondary">{t('agents.gpoHelp')}</Typography>
+            <Box component="pre" sx={{ m: 0, p: 1.5, bgcolor: 'action.hover', borderRadius: 1, fontSize: 12, direction: 'ltr', textAlign: 'left', whiteSpace: 'pre-wrap' }}>{gpo}</Box>
+            <Card variant="outlined"><CardContent>
+              <Stack direction="row" justifyContent="space-between" alignItems="center">
+                <Typography variant="body2">{t('agents.key')}: <b style={{ direction: 'ltr' }}>{e.data.key}</b></Typography>
+                <Button size="small" onClick={() => rotate.mutate()}>{t('agents.rotate')}</Button>
+              </Stack>
+              <Typography variant="caption" color="text.secondary">{t('agents.rotateHelp')}</Typography>
+            </CardContent></Card>
+          </Stack>
+        )}
+      </DialogContent>
+      <DialogActions><Button onClick={onClose}>{t('common.close')}</Button></DialogActions>
+    </Dialog>
+  )
+}
+

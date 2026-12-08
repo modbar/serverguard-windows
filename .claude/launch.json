@@ -1,0 +1,37 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "serverguard-api",
+      "runtimeExecutable": "dotnet",
+      "runtimeArgs": [
+        "run",
+        "--project",
+        "src/ServerGuard.Api",
+        "--launch-profile",
+        "https",
+        "--no-build"
+      ],
+      "port": 7180,
+      "url": "https://localhost:7180"
+    },
+    {
+      "name": "serverguard-http",
+      "runtimeExecutable": "dotnet",
+      "runtimeArgs": [
+        "run",
+        "--project",
+        "src/ServerGuard.Api",
+        "--no-launch-profile",
+        "--no-build",
+        "--",
+        "--environment",
+        "Development",
+        "--urls",
+        "http://localhost:5180",
+        "--ServerGuard:Backup:DataDirectory=../../artifacts/dev-data"
+      ],
+      "port": 5180
+    }
+  ]
+}
