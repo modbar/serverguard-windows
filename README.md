@@ -78,3 +78,9 @@ dotnet test ServerGuard.slnx
 - `ServerGuard:Mfa:Required` يجب أن يبقى `true` (البرنامج يرفض التشغيل بدونه خارج Development).
 - شغّل الخدمة بحساب **gMSA** واجعل صلاحيات `C:\ProgramData\ServerGuard` للحساب و SYSTEM فقط.
 - اطبع **Recovery Key** واحفظه offline — بدونه لا يمكن قراءة النسخ الاحتياطية إذا فُقد السيرفر.
+
+## الرخصة (License)
+
+مفتوح المصدر برخصة **MIT**: تقدر تستخدمه وتعدّل عليه وتوزّعه بحرية، بشرط تسيب نص الرخصة مع النسخة. التفاصيل في ملف [LICENSE](LICENSE).
+
+Open source under the [MIT License](LICENSE).
