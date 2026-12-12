@@ -9,6 +9,11 @@ const en = {
     cloud: 'Cloud Storage', recovery: 'Disaster Recovery', audit: 'Audit Log', settings: 'Settings', activity: 'User Activity', join: 'Join Devices', insights: 'Website Insights', ai: 'AI Agents (MCP)', webpolicy: 'Website Policy', software: 'Software Center', laps: 'Admin passwords (LAPS)', updates: 'Windows Updates', time: 'Time & date', lifecycle: 'Joiners & leavers', bitlocker: 'BitLocker', assessment: 'AD security check',
     approvals: 'Approvals', privileged: 'Temporary admin rights', helpdesk: 'Helpdesk & requests', network: 'Network devices', certificates: 'Certificates & Wi-Fi', reports: 'Reports', branchAdmins: 'Branch admins', myBranch: 'My branch', m365: 'Microsoft 365', standby: 'Standby server', accessReviews: 'Access reviews', appControl: 'App Control', credProtect: 'Credential protection', honey: 'Decoy accounts', attackPaths: 'Attack paths', sysmon: 'Sysmon & SIEM', codeSigning: 'Code signing', assets: 'Assets (CMDB)',
   },
+  navGroup: {
+    overview: 'Overview', identity: 'Identity & AD', devices: 'Devices & support', software: 'Updates & software',
+    security: 'Security', network: 'Network & branches', backup: 'Backup & recovery', system: 'System',
+    search: 'Search the menu…', noMatch: 'No matching page',
+  },
   common: {
     loading: 'Loading…', error: 'Something went wrong', retry: 'Retry', comingSoon: 'Coming in {{phase}}',
     language: 'العربية', logout: 'Sign out', verify: 'Verify', yes: 'Yes', no: 'No',
@@ -243,6 +248,10 @@ const en = {
     users: 'Users', active: 'active', noDomain: 'No domain yet', devices: 'Devices (agents)', online: 'online', defenderIssues: 'Defender issues',
     reboot: 'need restart', inAd: 'in AD', noJobs: 'No backup jobs', serverLoad: 'Server load (last hours)', alerts: 'Open alerts',
     allGood: 'No open alerts', ack: 'Acknowledge', openSecurity: 'Security center',
+    attention: 'Needs your attention', allClear: 'All clear: nothing needs your attention right now', checking: 'Checking…',
+    pCritical: 'Critical alerts: {{n}}', pWarning: 'Warnings: {{n}}', pLocked: 'Locked users: {{n}}', pOffline: 'Devices offline: {{n}}',
+    pDefender: 'Devices with Defender issues: {{n}}', pReboot: 'Devices needing a restart: {{n}}', pBackup: 'Backup failed: {{name}}',
+    pDisk: 'Disk {{name}} is {{p}}% full', updated: 'Updated {{time}}', open: 'open', cpu: 'CPU', ram: 'RAM', disks: 'Disks', recentAlerts: 'Recent alerts',
     sev: { info: 'Info', warning: 'Warning', critical: 'Critical' },
   },
   agents: {
@@ -1405,6 +1414,11 @@ const ar: typeof en = {
     cloud: 'التخزين السحابي', recovery: 'استعادة الكوارث', audit: 'سجل العمليات', settings: 'الإعدادات', activity: 'نشاط المستخدمين', join: 'ضم الأجهزة', insights: 'تحليل المواقع', ai: 'الوكلاء الأذكياء (MCP)', webpolicy: 'سياسة المواقع', software: 'مركز البرامج', laps: 'باسوردات الأدمن (LAPS)', updates: 'تحديثات ويندوز', time: 'الوقت والتاريخ', lifecycle: 'دخول وخروج الموظفين', bitlocker: 'تشفير BitLocker', assessment: 'فحص أمان الـ AD',
     approvals: 'الموافقات', privileged: 'صلاحيات أدمن مؤقتة', helpdesk: 'الدعم الفني والطلبات', network: 'أجهزة الشبكة', certificates: 'الشهادات والواي فاي', reports: 'التقارير', branchAdmins: 'مسؤولو الفروع', myBranch: 'فرعي', m365: 'Microsoft 365', standby: 'السيرفر الاحتياطي', accessReviews: 'مراجعة الصلاحيات', appControl: 'التحكم في البرامج', credProtect: 'حماية بيانات الدخول', honey: 'حسابات الطُعم', attackPaths: 'طرق الهجوم', sysmon: 'Sysmon و SIEM', codeSigning: 'التوقيع الرقمي', assets: 'الأصول والعُهد',
   },
+  navGroup: {
+    overview: 'نظرة عامة', identity: 'الهوية و AD', devices: 'الأجهزة والدعم', software: 'التحديثات والبرامج',
+    security: 'الحماية', network: 'الشبكة والفروع', backup: 'النسخ والاستعادة', system: 'النظام',
+    search: 'ابحث في القائمة…', noMatch: 'لا توجد صفحة مطابقة',
+  },
   common: {
     loading: 'جارِ التحميل…', error: 'حدث خطأ', retry: 'إعادة المحاولة', comingSoon: 'قادم في {{phase}}',
     language: 'English', logout: 'تسجيل الخروج', verify: 'تحقق', yes: 'نعم', no: 'لا',
@@ -1639,6 +1653,10 @@ const ar: typeof en = {
     users: 'المستخدمون', active: 'نشط', noDomain: 'لا يوجد دومين بعد', devices: 'الأجهزة (الوكيل)', online: 'متصل', defenderIssues: 'مشاكل Defender',
     reboot: 'تحتاج إعادة تشغيل', inAd: 'في AD', noJobs: 'لا توجد مهام نسخ', serverLoad: 'حمل السيرفر (آخر ساعات)', alerts: 'التنبيهات المفتوحة',
     allGood: 'لا توجد تنبيهات مفتوحة', ack: 'تم الاطلاع', openSecurity: 'مركز الحماية',
+    attention: 'يحتاج انتباهك', allClear: 'كل شيء على ما يرام: لا يوجد ما يحتاج انتباهك الآن', checking: 'جارِ الفحص…',
+    pCritical: 'تنبيهات حرجة: {{n}}', pWarning: 'تحذيرات: {{n}}', pLocked: 'مستخدمون مقفولون: {{n}}', pOffline: 'أجهزة غير متصلة: {{n}}',
+    pDefender: 'أجهزة بها مشاكل Defender: {{n}}', pReboot: 'أجهزة تحتاج إعادة تشغيل: {{n}}', pBackup: 'فشل النسخ الاحتياطي: {{name}}',
+    pDisk: 'القرص {{name}} ممتلئ بنسبة {{p}}%', updated: 'آخر تحديث {{time}}', open: 'مفتوح', cpu: 'المعالج', ram: 'الذاكرة', disks: 'الأقراص', recentAlerts: 'آخر التنبيهات',
     sev: { info: 'معلومة', warning: 'تحذير', critical: 'حرج' },
   },
   agents: {
