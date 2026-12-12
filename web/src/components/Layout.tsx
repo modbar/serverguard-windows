@@ -10,6 +10,7 @@ import DashboardIcon from '@mui/icons-material/SpaceDashboard'
 import DomainIcon from '@mui/icons-material/AccountTree'
 import PeopleIcon from '@mui/icons-material/People'
 import ComputerIcon from '@mui/icons-material/Computer'
+import TimeIcon from '@mui/icons-material/Schedule'
 import PolicyIcon from '@mui/icons-material/Policy'
 import FolderSharedIcon from '@mui/icons-material/FolderShared'
 import ShieldIcon from '@mui/icons-material/Shield'
@@ -72,6 +73,7 @@ export const navItems: { path: string; key: string; icon: ReactNode; phase?: str
   { path: '/network', key: 'network', icon: <NetworkIcon /> },
   { path: '/software', key: 'software', icon: <SoftwareIcon />, perm: 'manageDomain' },
   { path: '/updates', key: 'updates', icon: <UpdatesIcon />, perm: 'manageSecurity' },
+  { path: '/time', key: 'time', icon: <TimeIcon />, perm: 'manageDomain' },
   { path: '/laps', key: 'laps', icon: <LapsIcon />, perm: 'manageSecurity' },
   { path: '/bitlocker', key: 'bitlocker', icon: <BitLockerIcon />, perm: 'manageSecurity' },
   { path: '/app-control', key: 'appControl', icon: <AppControlIcon />, perm: 'manageSecurity' },

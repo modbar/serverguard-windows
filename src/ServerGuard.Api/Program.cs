@@ -66,6 +66,8 @@ if (OperatingSystem.IsWindows()) ServerGuard.AppControl.AppControlModule.AddServ
 if (OperatingSystem.IsWindows()) ServerGuard.Platform.PlatformModule.AddServerGuardPlatform(builder.Services);
 if (OperatingSystem.IsWindows()) ServerGuard.Network.NetworkModule.AddServerGuardNetwork(builder.Services);
 if (OperatingSystem.IsWindows()) ServerGuard.Shortcuts.ShortcutsModule.AddServerGuardShortcuts(builder.Services);
+if (OperatingSystem.IsWindows()) ServerGuard.TimeSync.TimeSyncModule.AddServerGuardTimeSync(builder.Services);
+if (OperatingSystem.IsWindows()) ServerGuard.RemoteSupport.RemoteSupportModule.AddServerGuardRemoteSupport(builder.Services);
 ServerGuard.Mcp.McpModule.AddServerGuardMcp(builder.Services, typeof(Program).Assembly.GetName().Version?.ToString(3) ?? "0.0.0");
 builder.Services.AddSingleton<ServerGuard.Api.Operations.OperationTracker>();
 builder.Services.AddHostedService<ServerGuard.Api.Backup.BackupScheduler>();
@@ -191,6 +193,8 @@ if (OperatingSystem.IsWindows()) ServerGuard.AppControl.AppControlModule.MapServ
 if (OperatingSystem.IsWindows()) ServerGuard.Platform.PlatformModule.MapServerGuardPlatform(app);
 if (OperatingSystem.IsWindows()) ServerGuard.Network.NetworkModule.MapServerGuardNetwork(app);
 if (OperatingSystem.IsWindows()) ServerGuard.Shortcuts.ShortcutsModule.MapServerGuardShortcuts(app);
+if (OperatingSystem.IsWindows()) ServerGuard.TimeSync.TimeSyncModule.MapServerGuardTimeSync(app);
+if (OperatingSystem.IsWindows()) ServerGuard.RemoteSupport.RemoteSupportModule.MapServerGuardRemoteSupport(app);
 app.MapAgentEndpoints();
 
 app.MapFallbackToFile("index.html");

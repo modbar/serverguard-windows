@@ -12,6 +12,8 @@
     <Project Path="src/ServerGuard.Governance/ServerGuard.Governance.csproj" />
     <Project Path="src/ServerGuard.Network/ServerGuard.Network.csproj" />
     <Project Path="src/ServerGuard.Shortcuts/ServerGuard.Shortcuts.csproj" />
+    <Project Path="src/ServerGuard.TimeSync/ServerGuard.TimeSync.csproj" />
+    <Project Path="src/ServerGuard.RemoteSupport/ServerGuard.RemoteSupport.csproj" />
     <Project Path="src/ServerGuard.Platform/ServerGuard.Platform.csproj" />
     <Project Path="src/ServerGuard.AppControl/ServerGuard.AppControl.csproj" />
     <Project Path="src/ServerGuard.CredentialProtection/ServerGuard.CredentialProtection.csproj" />

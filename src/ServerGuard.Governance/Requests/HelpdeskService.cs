@@ -200,6 +200,5 @@ public sealed partial class HelpdeskService(AgentRegistry agents, AlertService a
     public static Ticket ForEmployee(Ticket t) => t with { Comments = [.. t.Comments.Where(c => !c.Internal)] };
 
     /// <summary>A .rdp file that opens a Remote Desktop session to the computer (pure, unit-tested).</summary>
-    public static string RdpFile(string computer) =>
-        $"full address:s:{DirectoryValidation.ComputerName(computer)}\r\nprompt for credentials:i:1\r\nadministrative session:i:0\r\nscreen mode id:i:2\r\nuse multimon:i:0\r\nredirectclipboard:i:1\r\n";
+    public static string RdpFile(string computer) => Core.Agents.RemoteFiles.Rdp(computer);
 }

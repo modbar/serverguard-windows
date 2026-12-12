@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Time sync: the PDC's internet time source, one time zone for every computer (enforced by the agents), clock drift
+       per computer and resync. Separate module: the core only calls AddServerGuardTimeSync / MapServerGuardTimeSync. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>ServerGuard.TimeSync</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\ServerGuard.Infrastructure\ServerGuard.Infrastructure.csproj" />
+  </ItemGroup>
+
+</Project>

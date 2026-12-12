@@ -48,6 +48,9 @@ public sealed class AgentRegistry(SecretBox secrets, TimeProvider clock, ILogger
     /// <summary>Set by the standby module: where agents go when this server stops answering, or that it was replaced.</summary>
     public (IReadOnlyList<FailoverServer>? Failover, FailoverServer? MoveTo) Routing { get; set; }
 
+    /// <summary>Set by the time module: the time zone agents enforce (null = leave computers alone).</summary>
+    public string? TimeZoneId { get; set; }
+
     private readonly string _file = JsonFile.PathOf("agents", "agents.json");
     private readonly string _settingsFile = JsonFile.PathOf("agents", "enrollment.json");
     private readonly ConcurrentDictionary<Guid, AgentRecord> _agents = new(
@@ -155,7 +158,7 @@ public sealed class AgentRegistry(SecretBox secrets, TimeProvider clock, ILogger
             _dirty = true;
             if (commands.Count > 0) Flush();
             var (failover, moveTo) = Routing;
-            return new ReportResponse(commands, IntervalSeconds, Failover: failover, MoveTo: moveTo);
+            return new ReportResponse(commands, IntervalSeconds, Failover: failover, MoveTo: moveTo, TimeZoneId: TimeZoneId);
         }
     }
 

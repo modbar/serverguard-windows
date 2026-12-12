@@ -61,10 +61,29 @@ public static class Probes
             AgentCommandTypes.DefenderUpdate => await RunAsync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "Update-MpSignature"], TimeSpan.FromMinutes(15), ct),
             AgentCommandTypes.GpUpdate => await RunAsync("gpupdate.exe", ["/force"], TimeSpan.FromMinutes(5), ct),
             AgentCommandTypes.Inventory => (true, "Inventory will be sent with the next report."),
+            AgentCommandTypes.TimeResync => await TimeResyncAsync(ct),
             _ => (false, $"Unknown command '{cmd.Type}'."),
         };
         var output = r.Output.Length > 2000 ? r.Output[..2000] : r.Output;
         return new CommandResult(cmd.Id, r.Ok, output.Trim(), DateTimeOffset.UtcNow);
+    }
+
+    private static string W32tm => Path.Combine(Environment.SystemDirectory, "w32tm.exe");
+
+    /// <summary>Back to the domain hierarchy (a PC may have been pointed at an internet server by hand), then sync now.</summary>
+    private static async Task<(bool, string)> TimeResyncAsync(CancellationToken ct)
+    {
+        var config = await RunAsync(W32tm, ["/config", "/syncfromflags:domhier", "/update"], TimeSpan.FromSeconds(30), ct);
+        var resync = await RunAsync(W32tm, ["/resync", "/force"], TimeSpan.FromSeconds(60), ct);
+        return (resync.Ok, (config.Output.Trim() + "\n" + resync.Output.Trim()).Trim());
+    }
+
+    /// <summary>Where Windows Time syncs from, e.g. "DC1.corp.contoso.com" or "Local CMOS Clock".</summary>
+    public static async Task<string?> TimeSourceAsync(CancellationToken ct)
+    {
+        var (ok, output) = await RunAsync(W32tm, ["/query", "/source"], TimeSpan.FromSeconds(15), ct);
+        var line = output.Trim();
+        return ok && line.Length is > 0 and <= 200 ? line : null;
     }
 
     private static string Sanitize(string? text)

@@ -318,6 +318,16 @@ export interface GpoTemplate {
   parameters: { key: string; kind: 'int' | 'text' | 'path'; default: string | number }[]
   settings: { key: string; valueName: string; type: string; value: string | number }[]
 }
+export interface TimeSyncSettings { ntpServers: string; timeZoneId?: string | null; maxOffsetSeconds: number }
+export interface TimeZoneOption { id: string; name: string }
+export interface TimeDeviceRow { id: string; machineName: string; online: boolean; offsetSeconds?: number | null; timeZoneId?: string; timeSource?: string; drift: boolean; wrongZone: boolean }
+export interface TimeSyncOverview {
+  settings: TimeSyncSettings; pdcEmulator?: string; thisServerIsPdc: boolean; pdcSource?: string; pdcAppliedUtc?: string
+  devices: TimeDeviceRow[]; zones: TimeZoneOption[]
+}
+export interface RemoteSupportOverview {
+  deployed: boolean; groupDn?: string; groupName?: string; allowRdp: boolean; allowAssistance: boolean; gpoId?: string; deployedUtc?: string
+}
 export interface PortalShortcutOverview {
   deployed: boolean; name?: string; serverUrl?: string; portalUrl: string; target: 'everyone' | 'group' | 'ou'; targetDn?: string; targetName?: string
   gpoId?: string; deployedUtc?: string; suggestedUrl: string; certificateSelfSigned: boolean

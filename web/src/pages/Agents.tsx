@@ -16,8 +16,9 @@ import type { Me } from '../api'
 import { api, formatBytes, type AgentDetail, type AgentSummary, type Enrollment } from '../api'
 import { can } from '../perm'
 import { ConfirmDialog, CopyField, fmtDate, useNotify } from '../components/common'
+import { RemoteConnect } from './RemoteSupport'
 
-const COMMANDS = ['gpupdate', 'defender-quick-scan', 'defender-full-scan', 'defender-update', 'inventory', 'message', 'restart', 'shutdown'] as const
+const COMMANDS = ['gpupdate', 'defender-quick-scan', 'defender-full-scan', 'defender-update', 'inventory', 'time-resync', 'message', 'restart', 'shutdown'] as const
 
 export function Agents({ me }: { me: Me }) {
   const { t, i18n } = useTranslation()
@@ -193,6 +194,7 @@ function AgentDialog({ id, manage, activity, onClose }: { id: string; manage: bo
                   </Stack>
                 )}
                 <Typography variant="caption" color="text.secondary">{t('agents.commandsHelp')}</Typography>
+                {manage && <RemoteConnect agentId={id} computer={d.summary.machineName} />}
                 <Table size="small">
                   <TableBody>
                     {d.pending.map(p => (

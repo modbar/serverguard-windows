@@ -77,6 +77,27 @@ public class GroupPolicyTests
     }
 
     [Fact]
+    public void Wu_block_template_sets_full_block()
+    {
+        var t = GpoTemplates.Get("windows-update-block");
+        Assert.Equal(("computer", "maintenance"), (t.Scope, t.Category));
+        var s = t.Build(new Dictionary<string, string>()).ToDictionary(x => x.ValueName, x => x.Value);
+        const string wu = @"HKLM\Software\Policies\Microsoft\Windows\WindowsUpdate";
+        Assert.Equal(1, s["NoAutoUpdate"]);
+        Assert.Equal(1, s["UseWUServer"]);
+        Assert.Equal(1, s["DisableWindowsUpdateAccess"]);
+        Assert.Equal(1, s["SetDisableUXWUAccess"]);
+        Assert.Equal(1, s["DoNotConnectToWindowsUpdateInternetLocations"]);
+        Assert.Equal(1, s["ExcludeWUDriversInQualityUpdate"]);
+        Assert.Equal("http://127.0.0.1:8531", s["WUServer"]);
+        Assert.Equal("http://127.0.0.1:8531", s["WUStatusServer"]);
+        Assert.Equal("MMPC", s["FallbackOrder"]);
+        var all = t.Build(new Dictionary<string, string>());
+        Assert.Contains(all, x => x.Key == wu + @"\AU" && x.ValueName == "NoAutoUpdate");
+        Assert.Contains(all, x => x.Key == @"HKLM\Software\Policies\Microsoft\Windows Defender\Signature Updates" && x.Type == RegType.String);
+    }
+
+    [Fact]
     public async Task Default_policies_cannot_be_deleted()
     {
         var svc = new GpoService(new FakeExecutor());

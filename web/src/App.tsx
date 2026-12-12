@@ -30,6 +30,7 @@ import { Sysmon } from './pages/Sysmon'
 import { CodeSigning } from './pages/CodeSigning'
 import { SecurityAssessment } from './pages/SecurityAssessment'
 import { Updates } from './pages/Updates'
+import { TimeSync } from './pages/TimeSync'
 import { Lifecycle } from './pages/Lifecycle'
 import { Approvals } from './pages/Approvals'
 import { AccessReviews } from './pages/AccessReviews'
@@ -77,6 +78,7 @@ export default function App() {
               <Route path="sysmon" element={<Sysmon />} />
               <Route path="assessment" element={<SecurityAssessment me={me} />} />
               <Route path="updates" element={<Updates />} />
+              <Route path="time" element={<TimeSync />} />
               <Route path="lifecycle" element={<Lifecycle me={me} />} />
               <Route path="approvals" element={<Approvals me={me} />} />
               <Route path="access-reviews" element={<AccessReviews me={me} />} />

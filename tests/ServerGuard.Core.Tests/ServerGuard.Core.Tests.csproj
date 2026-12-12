@@ -41,6 +41,8 @@
     <ProjectReference Include="..\..\src\ServerGuard.Platform\ServerGuard.Platform.csproj" />
     <ProjectReference Include="..\..\src\ServerGuard.Network\ServerGuard.Network.csproj" />
     <ProjectReference Include="..\..\src\ServerGuard.Shortcuts\ServerGuard.Shortcuts.csproj" />
+    <ProjectReference Include="..\..\src\ServerGuard.TimeSync\ServerGuard.TimeSync.csproj" />
+    <ProjectReference Include="..\..\src\ServerGuard.RemoteSupport\ServerGuard.RemoteSupport.csproj" />
   </ItemGroup>
 
 </Project>

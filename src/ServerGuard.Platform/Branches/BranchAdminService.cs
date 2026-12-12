@@ -151,5 +151,5 @@ public sealed class BranchAdminService(JoinService join, DirectoryService direct
 
     /// <summary>Device commands a branch admin may send (no shutdown, no scans that slow down the whole branch).</summary>
     public static readonly IReadOnlySet<string> AllowedCommands = new HashSet<string>
-        { AgentCommandTypes.Restart, AgentCommandTypes.Message, AgentCommandTypes.GpUpdate, AgentCommandTypes.DefenderQuickScan, AgentCommandTypes.DefenderUpdate };
+        { AgentCommandTypes.Restart, AgentCommandTypes.Message, AgentCommandTypes.GpUpdate, AgentCommandTypes.DefenderQuickScan, AgentCommandTypes.DefenderUpdate, AgentCommandTypes.TimeResync };
 }

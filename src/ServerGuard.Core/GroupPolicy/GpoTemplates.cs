@@ -65,6 +65,20 @@ public static class GpoTemplates
             new($@"{HklmPol}\Windows\WindowsUpdate\AU", "ScheduledInstallDay", RegType.DWord, 0),
             new($@"{HklmPol}\Windows\WindowsUpdate\AU", "ScheduledInstallTime", RegType.DWord, Math.Clamp(Int(p, "hour", 3), 0, 23)),
         ]),
+        // Stops Windows Update completely: no automatic or manual updates, no Microsoft Update servers (points at a WSUS
+        // address that does not exist). Defender definitions keep coming straight from Microsoft's malware center (MMPC).
+        new("windows-update-block", "maintenance", "computer", [], _ =>
+        [
+            new($@"{HklmPol}\Windows\WindowsUpdate\AU", "NoAutoUpdate", RegType.DWord, 1),
+            new($@"{HklmPol}\Windows\WindowsUpdate\AU", "UseWUServer", RegType.DWord, 1),
+            new($@"{HklmPol}\Windows\WindowsUpdate", "DisableWindowsUpdateAccess", RegType.DWord, 1),
+            new($@"{HklmPol}\Windows\WindowsUpdate", "SetDisableUXWUAccess", RegType.DWord, 1),
+            new($@"{HklmPol}\Windows\WindowsUpdate", "DoNotConnectToWindowsUpdateInternetLocations", RegType.DWord, 1),
+            new($@"{HklmPol}\Windows\WindowsUpdate", "ExcludeWUDriversInQualityUpdate", RegType.DWord, 1),
+            new($@"{HklmPol}\Windows\WindowsUpdate", "WUServer", RegType.String, "http://127.0.0.1:8531"),
+            new($@"{HklmPol}\Windows\WindowsUpdate", "WUStatusServer", RegType.String, "http://127.0.0.1:8531"),
+            new($@"{HklmPol}\Windows Defender\Signature Updates", "FallbackOrder", RegType.String, "MMPC"),
+        ]),
         new("disable-cmd", "restrictions", "user", [], _ =>
         [
             new($@"{HkcuPol}\System", "DisableCMD", RegType.DWord, 2),   // 2 = block the console, logon scripts still run

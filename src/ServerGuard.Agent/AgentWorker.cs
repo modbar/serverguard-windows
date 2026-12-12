@@ -25,6 +25,7 @@ public sealed class AgentWorker : Microsoft.Extensions.Hosting.BackgroundService
     private readonly List<CommandResult> _pendingResults = [];
     private DefenderStatus? _defender;
     private DateTimeOffset? _lastUpdate;
+    private string? _timeSource;
     private DateTimeOffset _statusAt = DateTimeOffset.MinValue;
     private string? _softwareHash;
     private DateTimeOffset _softwareSentAt = DateTimeOffset.MinValue;
@@ -107,6 +108,7 @@ public sealed class AgentWorker : Microsoft.Extensions.Hosting.BackgroundService
             config.Save();
             AgentLog.Write(list.Count == 0 ? "No standby server any more." : $"Standby server(s): {string.Join(", ", list.Select(f => f.Url))}");
         }
+        await ApplyTimeZoneAsync(response.TimeZoneId, stoppingToken);
         await SyncWebPolicyAsync(client, config.AgentId, secret, stoppingToken);
         _software.Tick(client, config.AgentId, secret, DomainUsers(), stoppingToken); // background, every 5 minutes
         _updates.Tick(client, config.AgentId, secret, stoppingToken);   // background, every 5 minutes
@@ -165,6 +167,15 @@ public sealed class AgentWorker : Microsoft.Extensions.Hosting.BackgroundService
         }
     }
 
+    /// <summary>The time zone the server asks every computer to use (validated: it goes to tzutil).</summary>
+    private static async Task ApplyTimeZoneAsync(string? zone, CancellationToken ct)
+    {
+        if (zone is null || !TimeInfo.IsValidZone(zone) || zone.Equals(TimeZoneInfo.Local.Id, StringComparison.OrdinalIgnoreCase)) return;
+        var (ok, output) = await Probes.RunAsync(Path.Combine(Environment.SystemDirectory, "tzutil.exe"), ["/s", zone], TimeSpan.FromSeconds(30), ct);
+        TimeZoneInfo.ClearCachedData();
+        AgentLog.Write(ok ? $"Time zone set to {zone}." : $"Could not set time zone {zone}: {output.Trim()}");
+    }
+
     /// <summary>Signed-in domain users (local accounts such as the local administrator are left out).</summary>
     private static List<string> DomainUsers() => MetricsCollector.LoggedOnUsers()
         .Where(u => u.Contains('\\') && !u.StartsWith(Environment.MachineName + "\\", StringComparison.OrdinalIgnoreCase)).ToList();
@@ -174,6 +185,7 @@ public sealed class AgentWorker : Microsoft.Extensions.Hosting.BackgroundService
         if (DateTimeOffset.UtcNow - _statusAt > TimeSpan.FromMinutes(15))
         {
             (_defender, _lastUpdate) = await Probes.StatusAsync(ct);
+            _timeSource = await Probes.TimeSourceAsync(ct);
             _statusAt = DateTimeOffset.UtcNow;
         }
 
@@ -219,6 +231,9 @@ public sealed class AgentWorker : Microsoft.Extensions.Hosting.BackgroundService
             Results = [.. _pendingResults],
             Activity = activity.Count > 0 ? activity : null,
             ActivityDropped = dropped,
+            ClockUtc = DateTimeOffset.UtcNow,
+            TimeZoneId = TimeZoneInfo.Local.Id,
+            TimeSource = _timeSource,
         };
     }
 }

@@ -47,6 +47,12 @@ public sealed record AgentReport
     public IReadOnlyList<ActivityEvent>? Activity { get; init; }
     /// <summary>Activity records dropped on the agent because the queue overflowed while the server was unreachable.</summary>
     public int ActivityDropped { get; init; }
+    /// <summary>The agent's clock when the report was built (null = older agent). The server compares it with its own.</summary>
+    public DateTimeOffset? ClockUtc { get; init; }
+    /// <summary>Windows time zone id, e.g. "Egypt Standard Time".</summary>
+    public string? TimeZoneId { get; init; }
+    /// <summary>Where Windows Time syncs from (w32tm /query /source).</summary>
+    public string? TimeSource { get; init; }
 }
 
 /// <summary>Commands are fixed verbs; the agent never runs arbitrary scripts sent by the server.</summary>
@@ -60,9 +66,11 @@ public static class AgentCommandTypes
     public const string DefenderUpdate = "defender-update";
     public const string GpUpdate = "gpupdate";
     public const string Inventory = "inventory";
+    /// <summary>Sync the clock from the domain hierarchy now (w32tm).</summary>
+    public const string TimeResync = "time-resync";
 
     public static readonly IReadOnlySet<string> All = new HashSet<string>
-        { Restart, Shutdown, Message, DefenderQuickScan, DefenderFullScan, DefenderUpdate, GpUpdate, Inventory };
+        { Restart, Shutdown, Message, DefenderQuickScan, DefenderFullScan, DefenderUpdate, GpUpdate, Inventory, TimeResync };
 }
 
 public sealed record AgentCommand(Guid Id, string Type, string? Argument, DateTimeOffset CreatedUtc, string? CreatedBy);
@@ -72,5 +80,6 @@ public sealed record FailoverServer(string Url, string? Thumbprint);
 
 /// <param name="Failover">Servers to try when this one stops answering (null = older server: keep what the agent has).</param>
 /// <param name="MoveTo">This server was replaced: report to that one from now on (if it accepts this agent).</param>
+/// <param name="TimeZoneId">Time zone every computer should use (null = leave the computer's own).</param>
 public sealed record ReportResponse(IReadOnlyList<AgentCommand> Commands, int IntervalSeconds, ActivityPolicy? Activity = null,
-    IReadOnlyList<FailoverServer>? Failover = null, FailoverServer? MoveTo = null);
+    IReadOnlyList<FailoverServer>? Failover = null, FailoverServer? MoveTo = null, string? TimeZoneId = null);

@@ -347,6 +347,7 @@ function ApplyTemplateDialog({ template, onClose }: { template: GpoTemplate; onC
           <TargetSelect allowNone label={t('gpo.linkTo')} value={target} onChange={setTarget} />
           <Alert severity="info">{t(template.scope === 'computer' ? 'gpo.computerTargetHint' : 'gpo.userTargetHint')}</Alert>
           {template.id === 'usb-storage-block' && <Alert severity="info">{t('gpo.usbNote')}</Alert>}
+          {template.id === 'windows-update-block' && <Alert severity="warning">{t('gpo.wuBlockNote')}</Alert>}
           <Box>
             <Typography variant="caption" color="text.secondary">{t('gpo.settingsPreview')}</Typography>
             <Box component="pre" sx={{ m: 0, p: 1, bgcolor: 'action.hover', borderRadius: 1, fontSize: 11, direction: 'ltr', textAlign: 'left', overflowX: 'auto' }}>
