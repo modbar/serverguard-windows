@@ -16,28 +16,64 @@ public sealed class WindowsUpdater
     private static readonly TimeSpan PollInterval = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan ScanInterval = TimeSpan.FromHours(12);
 
+    // Under ServerGuard's "Stop Windows Update" policy the computer points at a dummy update server; the agent then asks
+    // Microsoft's Windows Update directly (ServerSelection 2) so IT-approved updates still arrive. A real WSUS is left alone.
+    private static readonly string UseMicrosoftWhenBlocked = $$"""
+        $wu = Get-ItemProperty -Path 'HKLM:\Software\Policies\Microsoft\Windows\WindowsUpdate' -ErrorAction SilentlyContinue
+        if ($wu -and "$($wu.WUServer)" -eq '{{UpdateBlock.DummyServer}}') { $searcher.ServerSelection = 2 }
+        """;
+
     // Fixed scripts (no server input). Missing software updates, newest first, as JSON.
-    private const string ScanScript = """
+    public static readonly string ScanScript = $$"""
         $ErrorActionPreference = 'Stop'
         $session = New-Object -ComObject Microsoft.Update.Session
-        $result = $session.CreateUpdateSearcher().Search("IsInstalled=0 and IsHidden=0 and Type='Software'")
+        $searcher = $session.CreateUpdateSearcher()
+        {{UseMicrosoftWhenBlocked}}
+        $result = $searcher.Search("IsInstalled=0 and IsHidden=0 and Type='Software'")
         $items = @(foreach ($u in $result.Updates) { [pscustomobject]@{ title = $u.Title; kb = ($u.KBArticleIDs -join ','); severity = "$($u.MsrcSeverity)" } })
         [pscustomobject]@{ count = $items.Count; items = @($items | Select-Object -First 50) } | ConvertTo-Json -Compress -Depth 4
         """;
 
-    private const string InstallScript = """
-        $ErrorActionPreference = 'Stop'
-        $session = New-Object -ComObject Microsoft.Update.Session
-        $result = $session.CreateUpdateSearcher().Search("IsInstalled=0 and IsHidden=0 and Type='Software'")
-        $updates = New-Object -ComObject Microsoft.Update.UpdateColl
-        foreach ($u in $result.Updates) { if (-not $u.EulaAccepted) { $u.AcceptEula() }; [void]$updates.Add($u) }
-        if ($updates.Count -eq 0) { '{"installed":0,"failed":0,"reboot":false}'; exit 0 }
-        $downloader = $session.CreateUpdateDownloader(); $downloader.Updates = $updates; [void]$downloader.Download()
-        $installer = $session.CreateUpdateInstaller(); $installer.Updates = $updates; $r = $installer.Install()
-        $ok = 0; $bad = 0
-        for ($i = 0; $i -lt $updates.Count; $i++) { $code = $r.GetUpdateResult($i).ResultCode; if ($code -eq 2 -or $code -eq 3) { $ok++ } else { $bad++ } }
-        [pscustomobject]@{ installed = $ok; failed = $bad; reboot = [bool]$r.RebootRequired } | ConvertTo-Json -Compress
-        """;
+    /// <summary>
+    /// Installs the missing updates; with KB numbers only those (IT-approved). The numbers are validated digits, the only
+    /// data that goes into the script.
+    /// </summary>
+    public static string InstallScriptFor(IReadOnlyList<string>? kbs)
+    {
+        var only = string.Join(",", (kbs ?? []).Select(k => $"'{UpdateKb.Normalize(k)[2..]}'"));
+        return $$"""
+            $ErrorActionPreference = 'Stop'
+            $only = @({{only}})
+            $session = New-Object -ComObject Microsoft.Update.Session
+            $searcher = $session.CreateUpdateSearcher()
+            {{UseMicrosoftWhenBlocked}}
+            $result = $searcher.Search("IsInstalled=0 and IsHidden=0 and Type='Software'")
+            $updates = New-Object -ComObject Microsoft.Update.UpdateColl
+            foreach ($u in $result.Updates) {
+                if ($only.Count -gt 0 -and -not (@($u.KBArticleIDs) | Where-Object { $only -contains $_ })) { continue }
+                if (-not $u.EulaAccepted) { $u.AcceptEula() }
+                [void]$updates.Add($u)
+            }
+            if ($updates.Count -eq 0) { '{"installed":0,"failed":0,"reboot":false}'; exit 0 }
+            $downloader = $session.CreateUpdateDownloader(); $downloader.Updates = $updates; [void]$downloader.Download()
+            $installer = $session.CreateUpdateInstaller(); $installer.Updates = $updates; $r = $installer.Install()
+            $ok = 0; $bad = 0
+            for ($i = 0; $i -lt $updates.Count; $i++) { $code = $r.GetUpdateResult($i).ResultCode; if ($code -eq 2 -or $code -eq 3) { $ok++ } else { $bad++ } }
+            [pscustomobject]@{ installed = $ok; failed = $bad; reboot = [bool]$r.RebootRequired } | ConvertTo-Json -Compress
+            """;
+    }
+
+    /// <summary>Approved updates this computer misses, skipping any tried in the last 12 hours (pure).</summary>
+    public static List<string> ToInstall(IReadOnlyList<PendingUpdate>? pending, IEnumerable<string>? approved,
+        IReadOnlyDictionary<string, DateTimeOffset> attempts, DateTimeOffset now)
+    {
+        var ok = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var a in approved ?? []) if (UpdateKb.TryNormalize(a, out var k)) ok.Add(k);
+        if (ok.Count == 0 || pending is null) return [];
+        return [.. pending.Select(p => UpdateKb.TryNormalize(p.Kb, out var k) ? k : null)
+            .OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase)
+            .Where(k => ok.Contains(k) && !(attempts.TryGetValue(k, out var at) && now - at < ScanInterval))];
+    }
 
     private DateTimeOffset _lastPoll = DateTimeOffset.MinValue;
     private DateTimeOffset _lastScan = DateTimeOffset.MinValue;
@@ -46,6 +82,7 @@ public sealed class WindowsUpdater
     private List<PendingUpdate>? _updates;
     private DateTimeOffset? _scanUtc;
     private UpdateInstallResult? _lastInstall;
+    private readonly Dictionary<string, DateTimeOffset> _attempts = new(StringComparer.OrdinalIgnoreCase);
 
     public void Tick(ServerClient client, Guid agentId, string secret, CancellationToken ct)
     {
@@ -71,7 +108,16 @@ public sealed class WindowsUpdater
         {
             AgentLog.Write("Windows Update: installing (requested from the dashboard)");
             await client.ReportUpdatesAsync(agentId, secret, Report(installing: true), ct);
-            _lastInstall = await InstallAsync(ct);
+            _lastInstall = await InstallAsync(null, ct);
+            AgentLog.Write($"Windows Update: {_lastInstall.Installed} installed, {_lastInstall.Failed} failed, restart required: {_lastInstall.RebootRequired} {_lastInstall.Error}");
+            await ScanAsync(ct);
+        }
+        else if (ToInstall(_updates, orders.Approved, _attempts, DateTimeOffset.UtcNow) is { Count: > 0 } approved)
+        {
+            AgentLog.Write($"Windows Update: installing approved {string.Join(", ", approved)}");
+            foreach (var kb in approved) _attempts[kb] = DateTimeOffset.UtcNow;
+            await client.ReportUpdatesAsync(agentId, secret, Report(installing: true), ct);
+            _lastInstall = await InstallAsync(approved, ct);
             AgentLog.Write($"Windows Update: {_lastInstall.Installed} installed, {_lastInstall.Failed} failed, restart required: {_lastInstall.RebootRequired} {_lastInstall.Error}");
             await ScanAsync(ct);
         }
@@ -93,9 +139,9 @@ public sealed class WindowsUpdater
         _scanUtc = DateTimeOffset.UtcNow;
     }
 
-    private static async Task<UpdateInstallResult> InstallAsync(CancellationToken ct)
+    private static async Task<UpdateInstallResult> InstallAsync(IReadOnlyList<string>? kbs, CancellationToken ct)
     {
-        var (ok, output) = await Probes.RunAsync("powershell.exe", Args(InstallScript), TimeSpan.FromHours(4), ct);
+        var (ok, output) = await Probes.RunAsync("powershell.exe", Args(InstallScriptFor(kbs)), TimeSpan.FromHours(4), ct);
         return ParseInstall(output, DateTimeOffset.UtcNow) is { } r && ok ? r
             : new UpdateInstallResult(DateTimeOffset.UtcNow, 0, 0, false, Trim(output) is { Length: > 0 } e ? e : "Windows Update failed.");
     }

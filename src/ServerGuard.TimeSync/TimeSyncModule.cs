@@ -36,6 +36,10 @@ public static class TimeSyncModule
 
     public static IEndpointRouteBuilder MapServerGuardTimeSync(this IEndpointRouteBuilder app)
     {
+        // Created now, not on the first visit to the Time page: its constructor hands the saved time zone to the agent
+        // registry, so computers get it right after the service starts.
+        app.ServiceProvider.GetRequiredService<TimeSyncService>();
+
         app.MapGet("/api/timesync", (TimeSyncService s, CancellationToken ct) => Guarded(async () => Results.Ok(await s.OverviewAsync(ct))))
             .RequireAuthorization(Policies.ManageDomain);
 

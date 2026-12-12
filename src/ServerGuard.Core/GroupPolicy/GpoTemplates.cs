@@ -69,14 +69,20 @@ public static class GpoTemplates
         // address that does not exist). Defender definitions keep coming straight from Microsoft's malware center (MMPC).
         new("windows-update-block", "maintenance", "computer", [], _ =>
         [
+            // Nothing automatic: computers point at a dummy update server. The agent installs only IT-approved updates.
             new($@"{HklmPol}\Windows\WindowsUpdate\AU", "NoAutoUpdate", RegType.DWord, 1),
             new($@"{HklmPol}\Windows\WindowsUpdate\AU", "UseWUServer", RegType.DWord, 1),
-            new($@"{HklmPol}\Windows\WindowsUpdate", "DisableWindowsUpdateAccess", RegType.DWord, 1),
+            new($@"{HklmPol}\Windows\WindowsUpdate\AU", "NoAutoRebootWithLoggedOnUsers", RegType.DWord, 1),
+            new($@"{HklmPol}\Windows\WindowsUpdate", "WUServer", RegType.String, Operations.UpdateBlock.DummyServer),
+            new($@"{HklmPol}\Windows\WindowsUpdate", "WUStatusServer", RegType.String, Operations.UpdateBlock.DummyServer),
+            // Users see nothing: no "Check for updates", no update or restart notifications.
             new($@"{HklmPol}\Windows\WindowsUpdate", "SetDisableUXWUAccess", RegType.DWord, 1),
-            new($@"{HklmPol}\Windows\WindowsUpdate", "DoNotConnectToWindowsUpdateInternetLocations", RegType.DWord, 1),
+            new($@"{HklmPol}\Windows\WindowsUpdate", "SetUpdateNotificationLevel", RegType.DWord, 1),
+            new($@"{HklmPol}\Windows\WindowsUpdate", "UpdateNotificationLevel", RegType.DWord, 2),
             new($@"{HklmPol}\Windows\WindowsUpdate", "ExcludeWUDriversInQualityUpdate", RegType.DWord, 1),
-            new($@"{HklmPol}\Windows\WindowsUpdate", "WUServer", RegType.String, "http://127.0.0.1:8531"),
-            new($@"{HklmPol}\Windows\WindowsUpdate", "WUStatusServer", RegType.String, "http://127.0.0.1:8531"),
+            // Explicitly off (1.12.0 had them on): they also stop the agent from fetching approved updates from Microsoft.
+            new($@"{HklmPol}\Windows\WindowsUpdate", "DisableWindowsUpdateAccess", RegType.DWord, 0),
+            new($@"{HklmPol}\Windows\WindowsUpdate", "DoNotConnectToWindowsUpdateInternetLocations", RegType.DWord, 0),
             new($@"{HklmPol}\Windows Defender\Signature Updates", "FallbackOrder", RegType.String, "MMPC"),
         ]),
         new("disable-cmd", "restrictions", "user", [], _ =>

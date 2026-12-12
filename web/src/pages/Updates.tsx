@@ -6,7 +6,7 @@ import {
   TableContainer, TableHead, TableRow, ToggleButton, ToggleButtonGroup, Typography,
 } from '@mui/material'
 import ExpandIcon from '@mui/icons-material/ExpandMore'
-import { api, type DeviceUpdateRow, type UpdateStatus, type UpdatesOverview } from '../api'
+import { api, type DeviceUpdateRow, type UpdateCatalogItem, type UpdateStatus, type UpdatesOverview } from '../api'
 import { ConfirmDialog, QueryError, fmtDate, useNotify } from '../components/common'
 
 const statusColor: Record<UpdateStatus, 'success' | 'warning' | 'error' | 'info' | 'default'> = {
@@ -56,6 +56,7 @@ export function Updates() {
           </Grid>
         ))}
       </Grid>
+      <Approvals catalog={d.catalog ?? []} />
       <Stack direction={{ xs: 'column', md: 'row' }} spacing={1} alignItems={{ md: 'center' }} flexWrap="wrap" useFlexGap>
         <ToggleButtonGroup exclusive size="small" value={filter} onChange={(_, v) => v && setFilter(v)}>
           <ToggleButton value="attention">{t('upd.filter.attention')}</ToggleButton>
@@ -128,5 +129,65 @@ function Row({ r, picked, onPick, open, onOpen, lng }: { r: DeviceUpdateRow; pic
         </TableRow>
       )}
     </>
+  )
+}
+
+/** Updates missing somewhere, by KB: approving one makes every computer missing it install it by itself (no restart). */
+function Approvals({ catalog }: { catalog: UpdateCatalogItem[] }) {
+  const { t } = useTranslation()
+  const notify = useNotify()
+  const qc = useQueryClient()
+  const [ask, setAsk] = useState<UpdateCatalogItem | null>(null)
+  const change = useMutation({
+    mutationFn: ({ item, approve }: { item: UpdateCatalogItem; approve: boolean }) =>
+      api.post(`/api/updates/${approve ? 'approve' : 'revoke'}`, { kb: item.kb, title: item.title }),
+    onSuccess: (_, v) => {
+      notify(t(v.approve ? 'upd.appr.doneApprove' : 'upd.appr.doneRevoke', { kb: v.item.kb })); setAsk(null)
+      void qc.invalidateQueries({ queryKey: ['updates'] })
+    },
+    onError: e => { setAsk(null); notify(e.message, 'error') },
+  })
+  return (
+    <Card>
+      <CardContent>
+        <Typography variant="h6" fontWeight={700}>{t('upd.appr.title')}</Typography>
+        <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>{t('upd.appr.help')}</Typography>
+        {catalog.length === 0 ? <Alert severity="info">{t('upd.appr.empty')}</Alert> : (
+          <TableContainer>
+            <Table size="small">
+              <TableHead><TableRow>
+                <TableCell>{t('upd.appr.kb')}</TableCell><TableCell>{t('upd.appr.title2')}</TableCell><TableCell>{t('upd.appr.severity')}</TableCell>
+                <TableCell>{t('upd.appr.devices')}</TableCell><TableCell>{t('upd.appr.state')}</TableCell><TableCell />
+              </TableRow></TableHead>
+              <TableBody>
+                {catalog.map(u => (
+                  <TableRow key={u.kb} hover>
+                    <TableCell dir="ltr">{u.kb}</TableCell>
+                    <TableCell><Typography variant="body2" dir="ltr" component="span">{u.title}</Typography></TableCell>
+                    <TableCell>{u.severity ? <Chip size="small" color={u.severity === 'Critical' ? 'error' : 'default'} label={u.severity} /> : '—'}</TableCell>
+                    <TableCell>{u.devices}</TableCell>
+                    <TableCell>
+                      {u.approved
+                        ? <Stack><Chip size="small" color="success" label={t('upd.appr.approved')} />
+                            {u.approvedBy && <Typography variant="caption" color="text.secondary">{t('upd.appr.approvedBy', { who: u.approvedBy })}</Typography>}</Stack>
+                        : <Chip size="small" label={t('upd.appr.waiting')} />}
+                    </TableCell>
+                    <TableCell align="right">
+                      {u.approved
+                        ? <Button size="small" color="warning" disabled={change.isPending} onClick={() => change.mutate({ item: u, approve: false })}>{t('upd.appr.revoke')}</Button>
+                        : <Button size="small" variant="contained" disabled={change.isPending} onClick={() => setAsk(u)}>{t('upd.appr.approve')}</Button>}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </TableContainer>
+        )}
+      </CardContent>
+      <ConfirmDialog open={!!ask} busy={change.isPending}
+        title={ask ? t('upd.appr.confirmTitle', { kb: ask.kb }) : ''}
+        text={ask ? t('upd.appr.confirmText', { title: ask.title, count: ask.devices }) : ''}
+        onConfirm={() => ask && change.mutate({ item: ask, approve: true })} onClose={() => setAsk(null)} />
+    </Card>
   )
 }

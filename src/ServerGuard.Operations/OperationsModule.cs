@@ -203,6 +203,26 @@ public static class OperationsModule
             await Audit(audit, ctx, "updates.restart", req.AllWithPending ? "all waiting for a restart" : $"{n} computer(s)");
             return Results.Ok(new { count = n });
         });
+        g.MapPost("/approve", async (ApproveUpdateRequest req, HttpContext ctx, UpdatesService s, IAuditLog audit) =>
+        {
+            try
+            {
+                var a = s.Approve(req.Kb, req.Title, Actor(ctx));
+                await Audit(audit, ctx, "updates.approve", a.Kb, a.Title);
+                return Results.Ok(a);
+            }
+            catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
+        });
+        g.MapPost("/revoke", async (ApproveUpdateRequest req, HttpContext ctx, UpdatesService s, IAuditLog audit) =>
+        {
+            try
+            {
+                var removed = s.Revoke(req.Kb);
+                if (removed) await Audit(audit, ctx, "updates.revoke", UpdateKb.Normalize(req.Kb));
+                return Results.Ok(new { removed });
+            }
+            catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
+        });
 
         var agent = app.MapGroup("/api/agent/updates").AllowAnonymous();
         agent.MapGet("/", (HttpContext ctx, AgentRegistry reg, UpdatesService s) =>

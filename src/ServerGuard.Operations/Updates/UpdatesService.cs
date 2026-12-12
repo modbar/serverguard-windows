@@ -36,7 +36,13 @@ public sealed record DeviceUpdateRow(
     int? Pending, IReadOnlyList<PendingUpdate> Updates, DateTimeOffset? ScanUtc, UpdateInstallResult? LastInstall, DateTimeOffset? InstallRequestedUtc,
     string Status);
 
-public sealed record UpdatesOverview(int Devices, int UpToDate, int WithPending, int Stale, int RebootPending, IReadOnlyList<DeviceUpdateRow> Rows);
+/// <summary>One update across all computers: how many miss it, and whether IT approved it.</summary>
+public sealed record UpdateCatalogItem(string Kb, string Title, string? Severity, int Devices, bool Approved, string? ApprovedBy, DateTimeOffset? ApprovedUtc);
+
+public sealed record UpdatesOverview(int Devices, int UpToDate, int WithPending, int Stale, int RebootPending, IReadOnlyList<DeviceUpdateRow> Rows,
+    IReadOnlyList<UpdateCatalogItem> Catalog);
+
+public sealed record ApproveUpdateRequest(string Kb, string? Title);
 
 public sealed record UpdateRequest(IReadOnlyList<Guid>? AgentIds, bool AllWithPending = false);
 
@@ -45,8 +51,12 @@ public sealed class UpdatesService(AgentRegistry agents, AlertService alerts, Ti
 {
     public const int StaleDays = 30;
     private readonly string _file = JsonFile.PathOf("operations", "updates.json");
+    private readonly string _approvalsFile = JsonFile.PathOf("operations", "update-approvals.json");
     private readonly Lock _gate = new();
     private Dictionary<string, DeviceUpdateState>? _states;
+    private List<UpdateApproval>? _approvals;
+
+    private List<UpdateApproval> Approvals => _approvals ??= JsonFile.Load<List<UpdateApproval>>(_approvalsFile) ?? [];
 
     private Dictionary<string, DeviceUpdateState> States =>
         _states ??= (JsonFile.Load<List<DeviceUpdateState>>(_file) ?? []).ToDictionary(s => s.Machine, StringComparer.OrdinalIgnoreCase);
@@ -78,7 +88,7 @@ public sealed class UpdatesService(AgentRegistry agents, AlertService alerts, Ti
             if (install) s.InstallPickedUtc = clock.GetUtcNow();
             s.ScanRequested = false;
             if (install || scan) Save();
-            return new AgentUpdateOrders(install, scan);
+            return new AgentUpdateOrders(install, scan, [.. Approvals.Select(a => a.Kb)]);
         }
     }
 
@@ -121,8 +131,57 @@ public sealed class UpdatesService(AgentRegistry agents, AlertService alerts, Ti
                 s?.Pending, s?.Updates ?? [], s?.ScanUtc, s?.LastInstall, s?.InstallRequestedUtc, status);
         }).OrderBy(r => Array.IndexOf([UpdateStatuses.Reboot, UpdateStatuses.Stale, UpdateStatuses.Pending, UpdateStatuses.Installing, UpdateStatuses.Requested, UpdateStatuses.Unknown, UpdateStatuses.Ok], r.Status))
           .ThenBy(r => r.Machine, StringComparer.OrdinalIgnoreCase).ToList();
+        List<UpdateApproval> approvals;
+        lock (_gate) approvals = [.. Approvals];
         return new UpdatesOverview(rows.Count, rows.Count(r => r.Status == UpdateStatuses.Ok), rows.Count(r => r.Pending > 0),
-            rows.Count(r => r.DaysSinceUpdate > StaleDays), rows.Count(r => r.RebootPending), rows);
+            rows.Count(r => r.DaysSinceUpdate > StaleDays), rows.Count(r => r.RebootPending), rows, Catalog(snapshot.Values, approvals));
+    }
+
+    /// <summary>Every update missing somewhere (by KB), most computers first, then approved ones no computer misses (pure).</summary>
+    public static List<UpdateCatalogItem> Catalog(IEnumerable<DeviceUpdateState> states, IReadOnlyList<UpdateApproval> approvals)
+    {
+        var byKb = approvals.ToDictionary(a => a.Kb, StringComparer.OrdinalIgnoreCase);
+        var missing = states.SelectMany(s => s.Updates.Where(u => u.Kb is not null).DistinctBy(u => u.Kb, StringComparer.OrdinalIgnoreCase))
+            .GroupBy(u => u.Kb!, StringComparer.OrdinalIgnoreCase)
+            .Select(g =>
+            {
+                var a = byKb.GetValueOrDefault(g.Key);
+                var first = g.First();
+                return new UpdateCatalogItem(g.Key.ToUpperInvariant(), first.Title, g.Select(u => u.Severity).FirstOrDefault(x => x is not null), g.Count(),
+                    a is not null, a?.ApprovedBy, a?.ApprovedUtc);
+            })
+            .OrderByDescending(i => i.Devices).ThenBy(i => i.Kb, StringComparer.Ordinal).ToList();
+        var listed = missing.Select(i => i.Kb).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        missing.AddRange(approvals.Where(a => !listed.Contains(a.Kb))
+            .Select(a => new UpdateCatalogItem(a.Kb, a.Title ?? a.Kb, null, 0, true, a.ApprovedBy, a.ApprovedUtc)));
+        return missing;
+    }
+
+    /// <summary>Allows an update: every computer missing it installs it by itself (no restart). Approving twice changes nothing.</summary>
+    public UpdateApproval Approve(string kb, string? title, string actor)
+    {
+        var k = UpdateKb.Normalize(kb);
+        lock (_gate)
+        {
+            if (Approvals.FirstOrDefault(a => a.Kb == k) is { } existing) return existing;
+            var t = title?.Trim() is { Length: > 0 } x ? x[..Math.Min(300, x.Length)] : null;
+            var a = new UpdateApproval(k, t, actor, clock.GetUtcNow());
+            Approvals.Add(a);
+            JsonFile.Save(_approvalsFile, Approvals);
+            return a;
+        }
+    }
+
+    /// <summary>Withdraws an approval (computers that installed it keep it).</summary>
+    public bool Revoke(string kb)
+    {
+        var k = UpdateKb.Normalize(kb);
+        lock (_gate)
+        {
+            if (Approvals.RemoveAll(a => a.Kb == k) == 0) return false;
+            JsonFile.Save(_approvalsFile, Approvals);
+            return true;
+        }
     }
 
     private IReadOnlyList<Guid> Pick(UpdateRequest req, Func<DeviceUpdateRow, bool> all) =>

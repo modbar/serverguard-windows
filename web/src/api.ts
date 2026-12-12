@@ -622,7 +622,10 @@ export interface DeviceUpdateRow {
   agentId: string; machine: string; online: boolean; os?: string; lastUpdateInstalled?: string; daysSinceUpdate?: number; rebootPending: boolean
   pending?: number; updates: PendingUpdate[]; scanUtc?: string; lastInstall?: UpdateInstallResult; installRequestedUtc?: string; status: UpdateStatus
 }
-export interface UpdatesOverview { devices: number; upToDate: number; withPending: number; stale: number; rebootPending: number; rows: DeviceUpdateRow[] }
+export interface UpdateCatalogItem { kb: string; title: string; severity?: string; devices: number; approved: boolean; approvedBy?: string; approvedUtc?: string }
+export interface UpdatesOverview {
+  devices: number; upToDate: number; withPending: number; stale: number; rebootPending: number; rows: DeviceUpdateRow[]; catalog: UpdateCatalogItem[]
+}
 
 export interface RoleTemplate { id: string; name: string; ouDn?: string; groups: string[]; department?: string; title?: string }
 export interface LifecycleSettings { redirectedRoot?: string; archiveRoot?: string; disabledOuDn?: string }

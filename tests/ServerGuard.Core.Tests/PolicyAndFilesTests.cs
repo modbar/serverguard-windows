@@ -77,7 +77,7 @@ public class GroupPolicyTests
     }
 
     [Fact]
-    public void Wu_block_template_sets_full_block()
+    public void Wu_block_template_blocks_but_lets_the_agent_install_approved_updates()
     {
         var t = GpoTemplates.Get("windows-update-block");
         Assert.Equal(("computer", "maintenance"), (t.Scope, t.Category));
@@ -85,9 +85,12 @@ public class GroupPolicyTests
         const string wu = @"HKLM\Software\Policies\Microsoft\Windows\WindowsUpdate";
         Assert.Equal(1, s["NoAutoUpdate"]);
         Assert.Equal(1, s["UseWUServer"]);
-        Assert.Equal(1, s["DisableWindowsUpdateAccess"]);
+        Assert.Equal(0, s["DisableWindowsUpdateAccess"]);
         Assert.Equal(1, s["SetDisableUXWUAccess"]);
-        Assert.Equal(1, s["DoNotConnectToWindowsUpdateInternetLocations"]);
+        Assert.Equal(0, s["DoNotConnectToWindowsUpdateInternetLocations"]);
+        Assert.Equal(1, s["SetUpdateNotificationLevel"]);
+        Assert.Equal(2, s["UpdateNotificationLevel"]);
+        Assert.Equal(1, s["NoAutoRebootWithLoggedOnUsers"]);
         Assert.Equal(1, s["ExcludeWUDriversInQualityUpdate"]);
         Assert.Equal("http://127.0.0.1:8531", s["WUServer"]);
         Assert.Equal("http://127.0.0.1:8531", s["WUStatusServer"]);
