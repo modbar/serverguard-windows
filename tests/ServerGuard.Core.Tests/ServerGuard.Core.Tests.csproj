@@ -40,6 +40,7 @@
     <ProjectReference Include="..\..\src\ServerGuard.AppControl\ServerGuard.AppControl.csproj" />
     <ProjectReference Include="..\..\src\ServerGuard.Platform\ServerGuard.Platform.csproj" />
     <ProjectReference Include="..\..\src\ServerGuard.Network\ServerGuard.Network.csproj" />
+    <ProjectReference Include="..\..\src\ServerGuard.Shortcuts\ServerGuard.Shortcuts.csproj" />
   </ItemGroup>
 
 </Project>

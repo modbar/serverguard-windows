@@ -18,6 +18,11 @@ public sealed record LinkRequest(string TargetDn, bool? Enabled, bool? Enforced)
 public sealed record ApplyTemplateRequest(
     string TemplateId, string? GpoName, Guid? ExistingGpoId, string? LinkTargetDn, IReadOnlyDictionary<string, string>? Parameters);
 
+/// <summary>Code: notLinked | noComputers | noUsers | defaultComputersContainer | defaultUsersContainer.</summary>
+public sealed record TemplateWarning(string Code, int Count);
+
+public sealed record TemplateApplyResult(IReadOnlyList<TemplateWarning> Warnings);
+
 public sealed record PasswordPolicy(
     int MinPasswordLength, bool ComplexityEnabled, int PasswordHistoryCount, int MaxPasswordAgeDays, int MinPasswordAgeDays,
     int LockoutThreshold, int LockoutDurationMinutes, int LockoutObservationWindowMinutes);
@@ -144,13 +149,66 @@ public sealed partial class GpoService(IPowerShellExecutor ps)
         return batch;
     }
 
-    public async Task ApplyTemplateAsync(ApplyTemplateRequest req, CancellationToken ct = default)
+    public async Task<TemplateApplyResult> ApplyTemplateAsync(ApplyTemplateRequest req, CancellationToken ct = default)
     {
         string? existing = null;
+        IReadOnlyList<GpoLink> links = [];
         if (req.ExistingGpoId is { } id)
+        {
             existing = (await Run(Cmd("Get-GPO").With("Guid", id), ct)).Objects[0].Req("DisplayName");
+            links = (await GetLinksAsync(ct)).GetValueOrDefault(id) ?? [];
+        }
         var r = await ps.InvokeSequenceAsync(TemplateCommands(req, existing), ct);
         r.EnsureSuccess();
+
+        var targets = links.Where(l => l.Enabled).Select(l => l.TargetDn).ToList();
+        if (req.LinkTargetDn is { Length: > 0 } t && !targets.Contains(t, StringComparer.OrdinalIgnoreCase)) targets.Add(t);
+        return new TemplateApplyResult(await ReachAsync(GpoTemplates.Get(req.TemplateId).Scope, targets, ct));
+    }
+
+    /// <summary>
+    /// Why a policy may do nothing: not linked anywhere, linked to departments with no computers (for computer settings) or
+    /// no users (for user settings), or the objects sit in the default Computers / Users containers, which cannot be linked.
+    /// </summary>
+    private async Task<IReadOnlyList<TemplateWarning>> ReachAsync(string scope, IReadOnlyList<string> targets, CancellationToken ct)
+    {
+        try
+        {
+            var domain = await ps.InvokeAsync(PsCommand.Of("Get-ADDomain").FromModule(Ad), ct);
+            if (!domain.Success || domain.Objects.Count == 0) return TemplateReach(scope, targets.Count > 0, false, 1, 0);
+            var d = domain.Objects[0];
+            var root = d.Req("DistinguishedName");
+            var container = scope == "computer" ? d.Str("ComputersContainer") : d.Str("UsersContainer");
+            var coversRoot = targets.Any(x => x.Equals(root, StringComparison.OrdinalIgnoreCase));
+            var inTargets = 0;
+            foreach (var target in targets)
+                inTargets += await CountAsync(scope, target, "Subtree", ct);
+            var inDefault = container is null || coversRoot ? 0 : await CountAsync(scope, container, "OneLevel", ct);
+            return TemplateReach(scope, targets.Count > 0, coversRoot, inTargets, inDefault);
+        }
+        catch (Exception ex) when (ex is PowerShellExecutionException or InvalidOperationException or KeyNotFoundException)
+        {
+            return TemplateReach(scope, targets.Count > 0, false, 1, 0);
+        }
+    }
+
+    private async Task<int> CountAsync(string scope, string searchBase, string searchScope, CancellationToken ct)
+    {
+        var cmd = PsCommand.Of(scope == "computer" ? "Get-ADComputer" : "Get-ADUser").FromModule(Ad)
+            .With("Filter", "*").With("SearchBase", searchBase).With("SearchScope", searchScope).With("ResultSetSize", 500);
+        var r = await ps.InvokeAsync(cmd, ct);
+        return r.Success ? r.Objects.Count : 1; // unknown: assume reachable rather than warn wrongly
+    }
+
+    /// <summary>Pure decision behind <see cref="ReachAsync"/> (unit-tested).</summary>
+    public static IReadOnlyList<TemplateWarning> TemplateReach(string scope, bool linked, bool coversDomainRoot, int inTargets, int inDefaultContainer)
+    {
+        var list = new List<TemplateWarning>();
+        var kind = scope == "computer" ? "Computers" : "Users";
+        if (!linked) { list.Add(new("notLinked", 0)); return list; }
+        if (!coversDomainRoot && inTargets == 0) list.Add(new($"no{kind}", 0));
+        if (!coversDomainRoot && inDefaultContainer > 0) list.Add(new($"default{kind}Container", inDefaultContainer));
+        return list;
     }
 
     // ---- Domain password & lockout policy (Default Domain Policy security settings)

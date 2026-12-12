@@ -14,7 +14,7 @@ import LockIcon from '@mui/icons-material/Lock'
 import ToggleOnIcon from '@mui/icons-material/ToggleOn'
 import LinkOffIcon from '@mui/icons-material/LinkOff'
 import type { Me } from '../api'
-import { api, ouPath, type DomainStatus, type GpoInfo, type GpoLink, type GpoTemplate, type PasswordPolicy } from '../api'
+import { api, ouPath, type DomainStatus, type GpoInfo, type GpoLink, type GpoTemplate, type PasswordPolicy, type TemplateWarning } from '../api'
 import { can } from '../perm'
 import { ConfirmDialog, QueryError, fmtDate, useNotify, useOus } from '../components/common'
 
@@ -299,13 +299,30 @@ function ApplyTemplateDialog({ template, onClose }: { template: GpoTemplate; onC
   const [params, setParams] = useState<Record<string, string>>(
     Object.fromEntries(template.parameters.map(p => [p.key, String(p.default)])))
 
+  const [warnings, setWarnings] = useState<TemplateWarning[] | null>(null)
   const apply = useMutation({
-    mutationFn: () => api.post('/api/gpo/templates/apply', {
+    mutationFn: () => api.post<{ warnings: TemplateWarning[] }>('/api/gpo/templates/apply', {
       templateId: template.id, gpoName: mode === 'new' ? name : null, existingGpoId: mode === 'existing' ? existing : null,
       linkTargetDn: target || null, parameters: params,
     }),
-    onSuccess: () => { notify(t('gpo.applied')); void qc.invalidateQueries({ queryKey: ['gpos'] }); onClose() },
+    onSuccess: r => {
+      void qc.invalidateQueries({ queryKey: ['gpos'] })
+      if (r?.warnings?.length) { setWarnings(r.warnings); return }
+      notify(t('gpo.applied')); onClose()
+    },
   })
+
+  if (warnings) return (
+    <Dialog open onClose={onClose} maxWidth="sm" fullWidth>
+      <DialogTitle>{t('gpo.appliedWithWarnings')}</DialogTitle>
+      <DialogContent>
+        <Stack spacing={1.5} sx={{ mt: 1 }}>
+          {warnings.map(w => <Alert key={w.code} severity="warning">{t(`gpo.warn.${w.code}`, { count: w.count })}</Alert>)}
+        </Stack>
+      </DialogContent>
+      <DialogActions><Button variant="contained" onClick={onClose}>{t('common.close')}</Button></DialogActions>
+    </Dialog>
+  )
 
   return (
     <Dialog open onClose={onClose} maxWidth="sm" fullWidth>
@@ -328,6 +345,8 @@ function ApplyTemplateDialog({ template, onClose }: { template: GpoTemplate; onC
               slotProps={{ htmlInput: { dir: p.kind === 'path' ? 'ltr' : undefined } }} />
           ))}
           <TargetSelect allowNone label={t('gpo.linkTo')} value={target} onChange={setTarget} />
+          <Alert severity="info">{t(template.scope === 'computer' ? 'gpo.computerTargetHint' : 'gpo.userTargetHint')}</Alert>
+          {template.id === 'usb-storage-block' && <Alert severity="info">{t('gpo.usbNote')}</Alert>}
           <Box>
             <Typography variant="caption" color="text.secondary">{t('gpo.settingsPreview')}</Typography>
             <Box component="pre" sx={{ m: 0, p: 1, bgcolor: 'action.hover', borderRadius: 1, fontSize: 11, direction: 'ltr', textAlign: 'left', overflowX: 'auto' }}>

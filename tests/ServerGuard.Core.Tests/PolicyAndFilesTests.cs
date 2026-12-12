@@ -51,6 +51,19 @@ public class GroupPolicyTests
     }
 
     [Fact]
+    public void Template_reach_explains_why_a_policy_does_nothing()
+    {
+        Assert.Equal("notLinked", Assert.Single(GpoService.TemplateReach("computer", false, false, 0, 0)).Code);
+        // Computer settings linked to a users-only OU, with the PCs left in CN=Computers.
+        var w = GpoService.TemplateReach("computer", true, false, 0, 12);
+        Assert.Equal(["noComputers", "defaultComputersContainer"], w.Select(x => x.Code));
+        Assert.Equal(12, w[1].Count);
+        Assert.Equal("noUsers", Assert.Single(GpoService.TemplateReach("user", true, false, 0, 0)).Code);
+        Assert.Empty(GpoService.TemplateReach("computer", true, false, 30, 0));
+        Assert.Empty(GpoService.TemplateReach("computer", true, true, 0, 5)); // whole domain covers the default containers
+    }
+
+    [Fact]
     public void Every_template_builds_with_defaults()
     {
         foreach (var t in GpoTemplates.All)

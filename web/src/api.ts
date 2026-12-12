@@ -318,6 +318,11 @@ export interface GpoTemplate {
   parameters: { key: string; kind: 'int' | 'text' | 'path'; default: string | number }[]
   settings: { key: string; valueName: string; type: string; value: string | number }[]
 }
+export interface PortalShortcutOverview {
+  deployed: boolean; name?: string; serverUrl?: string; portalUrl: string; target: 'everyone' | 'group' | 'ou'; targetDn?: string; targetName?: string
+  gpoId?: string; deployedUtc?: string; suggestedUrl: string; certificateSelfSigned: boolean
+}
+export interface TemplateWarning { code: string; count: number }
 export interface PasswordPolicy {
   minPasswordLength: number; complexityEnabled: boolean; passwordHistoryCount: number; maxPasswordAgeDays: number
   minPasswordAgeDays: number; lockoutThreshold: number; lockoutDurationMinutes: number; lockoutObservationWindowMinutes: number

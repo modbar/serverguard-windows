@@ -42,7 +42,7 @@ public static class GroupPolicyEndpoints
         manage.MapDelete("/{id:guid}/links", (Guid id, string target, HttpContext ctx, GpoService s, IAuditLog a) =>
             EndpointHelpers.Audited(ctx, a, "gpo.unlink", id.ToString(), () => s.UnlinkAsync(id, target), target));
         manage.MapPost("/templates/apply", (ApplyTemplateRequest req, HttpContext ctx, GpoService s, IAuditLog a) =>
-            EndpointHelpers.Audited(ctx, a, "gpo.template.apply", req.TemplateId, () => s.ApplyTemplateAsync(req),
+            EndpointHelpers.Audited(ctx, a, "gpo.template.apply", req.TemplateId, async () => (object?)await s.ApplyTemplateAsync(req),
                 $"{req.GpoName ?? req.ExistingGpoId?.ToString()} -> {req.LinkTargetDn ?? "(not linked)"}"));
         manage.MapPut("/password-policy", (PasswordPolicy p, HttpContext ctx, GpoService s, IAuditLog a) =>
             EndpointHelpers.Audited(ctx, a, "gpo.password-policy.update", "Default Domain Policy", () => s.SetPasswordPolicyAsync(p),

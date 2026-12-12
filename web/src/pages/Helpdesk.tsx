@@ -11,6 +11,7 @@ import { CopyField, QueryError, fmtDate, useNotify } from '../components/common'
 import { KnowledgeTab, SlaChip, SlaTab, TicketArticles, TicketSlaInfo } from './ServiceDesk'
 import { useSla } from './useSla'
 import { TicketAsset } from './Assets'
+import { PortalShortcutCard } from './PortalShortcut'
 
 const chipColor = (s: string) => (['done', 'resolved', 'closed'].includes(s) ? 'success' : ['rejected', 'failed'].includes(s) ? 'error'
   : ['open', 'pending-it', 'pending-manager', 'urgent', 'high'].includes(s) ? 'warning' : 'default') as 'success' | 'error' | 'warning' | 'default'
@@ -23,6 +24,7 @@ export function Helpdesk({ me }: { me: Me }) {
     <Stack spacing={2}>
       <Typography variant="h5" fontWeight={700}>{t('nav.helpdesk')}</Typography>
       <Alert severity="info">{t('hd.help')}<Box sx={{ mt: 1, maxWidth: 420 }}><CopyField value={portal} /></Box></Alert>
+      {can(me.roles, 'manageDomain') && <PortalShortcutCard />}
       <Tabs value={tab} onChange={(_, v) => setTab(v)}>
         <Tab label={t('hd.tickets')} /><Tab label={t('hd.requests')} /><Tab label={t('hd.catalog')} /><Tab label={t('sd.kbTab')} /><Tab label={t('sd.slaTab')} />
       </Tabs>

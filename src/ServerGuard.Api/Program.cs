@@ -65,6 +65,7 @@ if (OperatingSystem.IsWindows()) ServerGuard.CredentialProtection.CredentialProt
 if (OperatingSystem.IsWindows()) ServerGuard.AppControl.AppControlModule.AddServerGuardAppControl(builder.Services);
 if (OperatingSystem.IsWindows()) ServerGuard.Platform.PlatformModule.AddServerGuardPlatform(builder.Services);
 if (OperatingSystem.IsWindows()) ServerGuard.Network.NetworkModule.AddServerGuardNetwork(builder.Services);
+if (OperatingSystem.IsWindows()) ServerGuard.Shortcuts.ShortcutsModule.AddServerGuardShortcuts(builder.Services);
 ServerGuard.Mcp.McpModule.AddServerGuardMcp(builder.Services, typeof(Program).Assembly.GetName().Version?.ToString(3) ?? "0.0.0");
 builder.Services.AddSingleton<ServerGuard.Api.Operations.OperationTracker>();
 builder.Services.AddHostedService<ServerGuard.Api.Backup.BackupScheduler>();
@@ -189,6 +190,7 @@ if (OperatingSystem.IsWindows()) ServerGuard.CredentialProtection.CredentialProt
 if (OperatingSystem.IsWindows()) ServerGuard.AppControl.AppControlModule.MapServerGuardAppControl(app);
 if (OperatingSystem.IsWindows()) ServerGuard.Platform.PlatformModule.MapServerGuardPlatform(app);
 if (OperatingSystem.IsWindows()) ServerGuard.Network.NetworkModule.MapServerGuardNetwork(app);
+if (OperatingSystem.IsWindows()) ServerGuard.Shortcuts.ShortcutsModule.MapServerGuardShortcuts(app);
 app.MapAgentEndpoints();
 
 app.MapFallbackToFile("index.html");
