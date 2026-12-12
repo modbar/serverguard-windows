@@ -48,6 +48,23 @@ public sealed class ServerClient : IDisposable
         return (await res.Content.ReadFromJsonAsync<ReportResponse>(ct))!;
     }
 
+    /// <summary>Sends command results right away; false = not delivered (older server or network), keep them for the next report.</summary>
+    public async Task<bool> SendResultsAsync(Guid agentId, string secret, IReadOnlyList<CommandResult> results, CancellationToken ct)
+    {
+        try
+        {
+            using var msg = new HttpRequestMessage(HttpMethod.Post, "api/agent/results") { Content = JsonContent.Create(results) };
+            msg.Headers.Add("X-Agent-Id", agentId.ToString());
+            msg.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", secret);
+            using var res = await _http.SendAsync(msg, ct);
+            return res.IsSuccessStatusCode;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException && !ct.IsCancellationRequested)
+        {
+            return false;
+        }
+    }
+
     /// <summary>Website policy for the users signed in here (module endpoint; an older server returns 404 = no policy).</summary>
     public async Task<ServerGuard.Core.WebFilter.AgentWebPolicy?> GetWebPolicyAsync(Guid agentId, string secret, IEnumerable<string> users, CancellationToken ct)
     {

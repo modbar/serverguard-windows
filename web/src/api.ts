@@ -365,17 +365,20 @@ export interface DefenderStatus {
 export interface AgentSummary {
   id: string; machineName: string; domain?: string; online: boolean; lastSeenUtc?: string; lastIp?: string; os?: string; agentVersion?: string
   cpuPercent?: number; memoryPercent?: number; worstDiskPercent?: number; loggedOnUsers: string[]; defender?: DefenderStatus
-  lastUpdateInstalled?: string; rebootPending: boolean; pendingCommands: number
+  lastUpdateInstalled?: string; rebootPending: boolean; pendingCommands: number; lastCommand?: CommandView | null
 }
-export interface AgentCommand { id: string; type: string; argument?: string; createdUtc: string; createdBy?: string }
+export type CommandStatus = 'waiting' | 'received' | 'done' | 'failed' | 'no-reply'
+export interface CommandView {
+  id: string; type: string; argument?: string; createdBy?: string; createdUtc: string; deliveredUtc?: string; completedUtc?: string
+  status: CommandStatus; output?: string
+}
 export interface AgentDetail {
   summary: AgentSummary
   report?: { disks: { name: string; totalBytes: number; freeBytes: number }[]; ipAddresses: string[]; topProcesses: { name: string; pid: number; memoryBytes: number }[]; bootTimeUtc: string; memoryTotalBytes: number }
   software: { name: string; version?: string; publisher?: string }[]
   softwareUpdatedUtc?: string
   history: MetricPoint[]
-  commands: { command: AgentCommand; result?: { success: boolean; output: string; completedUtc: string } }[]
-  pending: AgentCommand[]
+  commands: CommandView[]
 }
 export interface Enrollment { key: string; server: string; thumbprint?: string; command: string; download: string }
 export interface DashboardData {

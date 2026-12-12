@@ -51,6 +51,16 @@ public static class MonitoringEndpoints
             return Results.Ok(response with { Activity = settings.AgentPolicy() });
         });
 
+        // Results sent by the agent right after it ran a command (older agents only send them with the next report).
+        agentApi.MapPost("/results", (List<CommandResult> results, HttpContext ctx, AgentRegistry reg) =>
+        {
+            var id = Guid.TryParse(ctx.Request.Headers["X-Agent-Id"], out var g) ? g : Guid.Empty;
+            var auth = ctx.Request.Headers.Authorization.ToString();
+            var agent = reg.Authenticate(id, auth.StartsWith("Bearer ", StringComparison.Ordinal) ? auth[7..] : null);
+            if (agent is null) return Results.Unauthorized();
+            return Results.Ok(new { accepted = reg.AcceptResults(agent, results) });
+        });
+
         // The agent EXE is public (it contains no secret); computers can fetch it from a GPO startup script.
         app.MapGet("/agent/ServerGuard.Agent.exe", () =>
         {
@@ -66,7 +76,7 @@ public static class MonitoringEndpoints
         var agents = api.MapGroup("/agents");
         agents.MapGet("/", (AgentRegistry reg) => Results.Ok(reg.List())).RequireAuthorization(Policies.ViewDashboard);
         agents.MapGet("/{id:guid}", (Guid id, AgentRegistry reg) => reg.Get(id) is { } a
-            ? Results.Ok(new { summary = reg.Summarize(a), report = a.Last, software = a.Software, a.SoftwareUpdatedUtc, history = reg.History(id), commands = a.History.AsEnumerable().Reverse(), a.Pending, a.EnrolledUtc })
+            ? Results.Ok(new { summary = reg.Summarize(a), report = a.Last, software = a.Software, a.SoftwareUpdatedUtc, history = reg.History(id), commands = reg.Commands(a), a.EnrolledUtc })
             : Results.NotFound()).RequireAuthorization(Policies.ViewDashboard);
         agents.MapPost("/{id:guid}/commands", async (Guid id, CommandRequest req, HttpContext ctx, AgentRegistry reg, IAuditLog audit) =>
         {

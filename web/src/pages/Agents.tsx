@@ -1,9 +1,9 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
 import {
-  Alert, Box, Button, Card, CardContent, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Grid,
+  Alert, Box, Button, Card, CardContent, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Grid,
   InputAdornment, LinearProgress, MenuItem, Stack, Tab, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, Tabs,
   TextField, Tooltip, Typography,
 } from '@mui/material'
@@ -13,16 +13,40 @@ import DeleteIcon from '@mui/icons-material/DeleteOutline'
 import CircleIcon from '@mui/icons-material/Circle'
 import { Area, AreaChart, ResponsiveContainer, Tooltip as ChartTooltip, XAxis, YAxis } from 'recharts'
 import type { Me } from '../api'
-import { api, formatBytes, type AgentDetail, type AgentSummary, type Enrollment } from '../api'
+import { api, formatBytes, type AgentDetail, type AgentSummary, type CommandView, type Enrollment } from '../api'
 import { can } from '../perm'
 import { ConfirmDialog, CopyField, fmtDate, useNotify } from '../components/common'
 import { RemoteConnect } from './RemoteSupport'
+
+const IN_FLIGHT = new Set(['waiting', 'received'])
+const STATUS_COLOR = { waiting: 'default', received: 'info', done: 'success', failed: 'error', 'no-reply': 'warning' } as const
+
+/** Where a command is: waiting → received by the agent → done / failed (or no reply). */
+export function CommandChip({ c }: { c: CommandView }) {
+  const { t, i18n } = useTranslation()
+  const lines = [
+    `${t('agents.st.waiting')}: ${fmtDate(c.createdUtc, i18n.language)}${c.createdBy ? ` · ${c.createdBy}` : ''}`,
+    c.deliveredUtc && `${t('agents.st.received')}: ${fmtDate(c.deliveredUtc, i18n.language)}`,
+    c.completedUtc && `${t(`agents.st.${c.status}`)}: ${fmtDate(c.completedUtc, i18n.language)}`,
+    c.output,
+  ].filter(Boolean)
+  return (
+    <Tooltip title={<Box sx={{ whiteSpace: 'pre-wrap' }}>{lines.join('\n')}</Box>}>
+      <Chip size="small" color={STATUS_COLOR[c.status]} variant={IN_FLIGHT.has(c.status) ? 'outlined' : 'filled'}
+        icon={IN_FLIGHT.has(c.status) ? <CircularProgress size={12} sx={{ ml: 0.5, mr: 0.5 }} /> : undefined}
+        label={t(`agents.st.${c.status}`)} />
+    </Tooltip>
+  )
+}
 
 const COMMANDS = ['gpupdate', 'defender-quick-scan', 'defender-full-scan', 'defender-update', 'inventory', 'time-resync', 'message', 'restart', 'shutdown'] as const
 
 export function Agents({ me }: { me: Me }) {
   const { t, i18n } = useTranslation()
-  const agents = useQuery({ queryKey: ['agents'], queryFn: () => api.get<AgentSummary[]>('/api/agents'), refetchInterval: 20_000 })
+  const agents = useQuery({
+    queryKey: ['agents'], queryFn: () => api.get<AgentSummary[]>('/api/agents'),
+    refetchInterval: q => (q.state.data?.some(a => a.lastCommand && IN_FLIGHT.has(a.lastCommand.status)) ? 5_000 : 20_000),
+  })
   const [search, setSearch] = useState('')
   const [open, setOpen] = useState<string | null>(null)
   const [enroll, setEnroll] = useState(false)
@@ -51,7 +75,7 @@ export function Agents({ me }: { me: Me }) {
               <TableRow>
                 <TableCell>{t('devices.name')}</TableCell><TableCell>{t('agents.user')}</TableCell><TableCell>CPU</TableCell>
                 <TableCell>RAM</TableCell><TableCell>{t('agents.disk')}</TableCell><TableCell>Defender</TableCell>
-                <TableCell>{t('agents.lastUpdate')}</TableCell><TableCell>{t('agents.lastSeen')}</TableCell>
+                <TableCell>{t('agents.lastUpdate')}</TableCell><TableCell>{t('agents.lastSeen')}</TableCell><TableCell>{t('agents.lastCommand')}</TableCell>
               </TableRow>
             </TableHead>
             <TableBody>
@@ -80,6 +104,14 @@ export function Agents({ me }: { me: Me }) {
                     </TableCell>
                     <TableCell sx={{ whiteSpace: 'nowrap' }}>{fmtDate(a.lastUpdateInstalled, i18n.language)}</TableCell>
                     <TableCell sx={{ whiteSpace: 'nowrap' }}>{fmtDate(a.lastSeenUtc, i18n.language)}</TableCell>
+                    <TableCell>
+                      {a.lastCommand ? (
+                        <Stack direction="row" spacing={1} alignItems="center">
+                          <Typography variant="body2" noWrap sx={{ maxWidth: 160 }}>{t(`agents.cmd.${a.lastCommand.type}`, { defaultValue: a.lastCommand.type })}</Typography>
+                          <CommandChip c={a.lastCommand} />
+                        </Stack>
+                      ) : '—'}
+                    </TableCell>
                   </TableRow>
                 )
               })}
@@ -98,7 +130,26 @@ function AgentDialog({ id, manage, activity, onClose }: { id: string; manage: bo
   const { t, i18n } = useTranslation()
   const qc = useQueryClient()
   const notify = useNotify()
-  const detail = useQuery({ queryKey: ['agent', id], queryFn: () => api.get<AgentDetail>(`/api/agents/${id}`), refetchInterval: 15_000 })
+  const detail = useQuery({
+    queryKey: ['agent', id], queryFn: () => api.get<AgentDetail>(`/api/agents/${id}`),
+    // Every 3 s while a command is on its way, so the confirmation shows as soon as the agent sends it.
+    refetchInterval: q => (q.state.data?.commands.some(c => IN_FLIGHT.has(c.status)) ? 3_000 : 15_000),
+  })
+  // Tell the admin when a command they are watching finishes.
+  const seen = useRef<Map<string, string> | null>(null)
+  useEffect(() => {
+    const list = detail.data?.commands
+    if (!list) return
+    const before = seen.current
+    seen.current = new Map(list.map(c => [c.id, c.status]))
+    if (!before) return
+    for (const c of list) {
+      const was = before.get(c.id)
+      if (was && IN_FLIGHT.has(was) && !IN_FLIGHT.has(c.status))
+        notify(t(`agents.finished.${c.status}`, { cmd: t(`agents.cmd.${c.type}`, { defaultValue: c.type }), pc: detail.data?.summary.machineName }),
+          c.status === 'done' ? 'success' : c.status === 'failed' ? 'error' : 'info')
+    }
+  }, [detail.data, notify, t])
   const [tab, setTab] = useState(0)
   const [cmd, setCmd] = useState<string>('gpupdate')
   const [message, setMessage] = useState('')
@@ -197,17 +248,12 @@ function AgentDialog({ id, manage, activity, onClose }: { id: string; manage: bo
                 {manage && <RemoteConnect agentId={id} computer={d.summary.machineName} />}
                 <Table size="small">
                   <TableBody>
-                    {d.pending.map(p => (
-                      <TableRow key={p.id}><TableCell>{t(`agents.cmd.${p.type}`, { defaultValue: p.type })}</TableCell><TableCell>{p.createdBy}</TableCell>
-                        <TableCell colSpan={2}><Chip size="small" label={t('agents.waiting')} /></TableCell></TableRow>
-                    ))}
                     {d.commands.map(c => (
-                      <TableRow key={c.command.id}>
-                        <TableCell>{t(`agents.cmd.${c.command.type}`, { defaultValue: c.command.type })}</TableCell>
-                        <TableCell>{c.command.createdBy}</TableCell>
-                        <TableCell sx={{ whiteSpace: 'nowrap' }}>{fmtDate(c.command.createdUtc, i18n.language)}</TableCell>
-                        <TableCell>{c.result ? <Tooltip title={c.result.output}><Chip size="small" color={c.result.success ? 'success' : 'error'}
-                          label={c.result.success ? t('audit.ok') : t('audit.failed')} /></Tooltip> : <Chip size="small" label={t('agents.sent')} />}</TableCell>
+                      <TableRow key={c.id}>
+                        <TableCell>{t(`agents.cmd.${c.type}`, { defaultValue: c.type })}{c.argument && <Typography variant="caption" color="text.secondary" display="block">{c.argument}</Typography>}</TableCell>
+                        <TableCell>{c.createdBy}</TableCell>
+                        <TableCell sx={{ whiteSpace: 'nowrap' }}>{fmtDate(c.createdUtc, i18n.language)}</TableCell>
+                        <TableCell><CommandChip c={c} /></TableCell>
                       </TableRow>
                     ))}
                   </TableBody>

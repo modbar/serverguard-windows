@@ -120,7 +120,9 @@ public sealed class AgentWorker : Microsoft.Extensions.Hosting.BackgroundService
         {
             AgentLog.Write($"Command {cmd.Type} from {cmd.CreatedBy}");
             if (cmd.Type == AgentCommandTypes.Inventory) _forceInventory = true;
-            _pendingResults.Add(await Probes.ExecuteAsync(cmd, stoppingToken));
+            var result = await Probes.ExecuteAsync(cmd, stoppingToken);
+            // Confirm at once (a restart would otherwise power the PC off before the next report); fall back to the next report.
+            if (!await client.SendResultsAsync(config.AgentId, secret, [result], stoppingToken)) _pendingResults.Add(result);
         }
         return TimeSpan.FromSeconds(Math.Clamp(response.IntervalSeconds, 15, 3600));
     }
