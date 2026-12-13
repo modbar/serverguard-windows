@@ -18,6 +18,19 @@ public sealed class DeviceUpdateState
     public DateTimeOffset? InstallPickedUtc { get; set; }
     public bool ScanRequested { get; set; }
     public DateTimeOffset? ReportedUtc { get; set; }
+    /// <summary>The agent's last confirmation that Windows Update is stopped on the computer.</summary>
+    public UpdateBlockState? Block { get; set; }
+}
+
+/// <summary>"Stop Windows Update on every computer (agent)": on = each agent stops it on its computer and confirms.</summary>
+public sealed record UpdateBlockSetting(bool Enabled, string? ChangedBy = null, DateTimeOffset? ChangedUtc = null);
+
+public static class BlockStatuses
+{
+    public const string Confirmed = "confirmed";
+    public const string NotBlocked = "notBlocked";
+    public const string Stale = "stale";
+    public const string Unknown = "unknown";
 }
 
 public static class UpdateStatuses
@@ -34,13 +47,15 @@ public static class UpdateStatuses
 public sealed record DeviceUpdateRow(
     Guid AgentId, string Machine, bool Online, string? Os, DateTimeOffset? LastUpdateInstalled, int? DaysSinceUpdate, bool RebootPending,
     int? Pending, IReadOnlyList<PendingUpdate> Updates, DateTimeOffset? ScanUtc, UpdateInstallResult? LastInstall, DateTimeOffset? InstallRequestedUtc,
-    string Status);
+    string Status, UpdateBlockState? Block = null, string BlockStatus = BlockStatuses.Unknown);
 
 /// <summary>One update across all computers: how many miss it, and whether IT approved it.</summary>
 public sealed record UpdateCatalogItem(string Kb, string Title, string? Severity, int Devices, bool Approved, string? ApprovedBy, DateTimeOffset? ApprovedUtc);
 
 public sealed record UpdatesOverview(int Devices, int UpToDate, int WithPending, int Stale, int RebootPending, IReadOnlyList<DeviceUpdateRow> Rows,
-    IReadOnlyList<UpdateCatalogItem> Catalog);
+    IReadOnlyList<UpdateCatalogItem> Catalog, UpdateBlockSetting? Block = null, int BlockConfirmed = 0);
+
+public sealed record UpdateBlockRequest(bool Enabled);
 
 public sealed record ApproveUpdateRequest(string Kb, string? Title);
 
@@ -52,6 +67,42 @@ public sealed class UpdatesService(AgentRegistry agents, AlertService alerts, Ti
     public const int StaleDays = 30;
     private readonly string _file = JsonFile.PathOf("operations", "updates.json");
     private readonly string _approvalsFile = JsonFile.PathOf("operations", "update-approvals.json");
+    private readonly string _blockFile = JsonFile.PathOf("operations", "update-block.json");
+    private UpdateBlockSetting? _block;
+
+    /// <summary>A confirmation older than this no longer counts (agents re-confirm every 6 hours while online).</summary>
+    public static readonly TimeSpan BlockConfirmationMaxAge = TimeSpan.FromHours(24);
+
+    public UpdateBlockSetting BlockSetting
+    {
+        get { lock (_gate) return _block ??= JsonFile.Load<UpdateBlockSetting>(_blockFile) ?? new(false); }
+    }
+
+    /// <summary>Turns "Stop Windows Update" on every computer on or off. Off: agents remove only the settings they wrote.</summary>
+    public UpdateBlockSetting SetBlock(bool enabled, string actor)
+    {
+        UpdateBlockSetting s;
+        List<string> machines;
+        lock (_gate)
+        {
+            s = _block = new UpdateBlockSetting(enabled, actor, clock.GetUtcNow());
+            JsonFile.Save(_blockFile, s);
+            machines = [.. States.Keys];
+        }
+        if (!enabled) foreach (var m in machines) alerts.Resolve(BlockAlertKey(m));
+        return s;
+    }
+
+    private static string BlockAlertKey(string machine) => $"update-block:{machine.ToUpperInvariant()}";
+
+    /// <summary>What the dashboard shows for a computer's confirmation (pure, unit-tested).</summary>
+    public static string ClassifyBlock(UpdateBlockState? b, DateTimeOffset now) => b switch
+    {
+        null => BlockStatuses.Unknown,
+        { Blocked: false } => BlockStatuses.NotBlocked,
+        _ when now - b.CheckedUtc > BlockConfirmationMaxAge => BlockStatuses.Stale,
+        _ => BlockStatuses.Confirmed,
+    };
     private readonly Lock _gate = new();
     private Dictionary<string, DeviceUpdateState>? _states;
     private List<UpdateApproval>? _approvals;
@@ -88,7 +139,7 @@ public sealed class UpdatesService(AgentRegistry agents, AlertService alerts, Ti
             if (install) s.InstallPickedUtc = clock.GetUtcNow();
             s.ScanRequested = false;
             if (install || scan) Save();
-            return new AgentUpdateOrders(install, scan, [.. Approvals.Select(a => a.Kb)]);
+            return new AgentUpdateOrders(install, scan, [.. Approvals.Select(a => a.Kb)], BlockSetting.Enabled);
         }
     }
 
@@ -105,8 +156,16 @@ public sealed class UpdatesService(AgentRegistry agents, AlertService alerts, Ti
             s.LastInstall = r.LastInstall ?? s.LastInstall;
             s.Installing = r.Installing;
             s.ReportedUtc = clock.GetUtcNow();
+            s.Block = r.Block ?? s.Block;
             if (!r.Installing && newResult is not null) { s.InstallRequestedUtc = null; s.InstallPickedUtc = null; s.InstallRequestedBy = null; }
             Save();
+        }
+        if (r.Block is { } b)
+        {
+            if (b.Blocked || !BlockSetting.Enabled) alerts.Resolve(BlockAlertKey(machine));
+            else
+                alerts.Raise(BlockAlertKey(machine), Severity.Warning, "updates", $"Windows Update is not stopped on {machine}",
+                    b.Error is { } e ? $"The agent could not stop it: {e}" : $"Missing: {string.Join(", ", b.Missing)}", machine);
         }
         if (newResult is { } n)
         {
@@ -128,13 +187,14 @@ public sealed class UpdatesService(AgentRegistry agents, AlertService alerts, Ti
             var status = Classify(s, a.LastUpdateInstalled, a.RebootPending, now);
             return new DeviceUpdateRow(a.Id, a.MachineName, a.Online, a.Os, a.LastUpdateInstalled,
                 a.LastUpdateInstalled is { } d ? (int)(now - d).TotalDays : null, a.RebootPending,
-                s?.Pending, s?.Updates ?? [], s?.ScanUtc, s?.LastInstall, s?.InstallRequestedUtc, status);
+                s?.Pending, s?.Updates ?? [], s?.ScanUtc, s?.LastInstall, s?.InstallRequestedUtc, status, s?.Block, ClassifyBlock(s?.Block, now));
         }).OrderBy(r => Array.IndexOf([UpdateStatuses.Reboot, UpdateStatuses.Stale, UpdateStatuses.Pending, UpdateStatuses.Installing, UpdateStatuses.Requested, UpdateStatuses.Unknown, UpdateStatuses.Ok], r.Status))
           .ThenBy(r => r.Machine, StringComparer.OrdinalIgnoreCase).ToList();
         List<UpdateApproval> approvals;
         lock (_gate) approvals = [.. Approvals];
         return new UpdatesOverview(rows.Count, rows.Count(r => r.Status == UpdateStatuses.Ok), rows.Count(r => r.Pending > 0),
-            rows.Count(r => r.DaysSinceUpdate > StaleDays), rows.Count(r => r.RebootPending), rows, Catalog(snapshot.Values, approvals));
+            rows.Count(r => r.DaysSinceUpdate > StaleDays), rows.Count(r => r.RebootPending), rows, Catalog(snapshot.Values, approvals),
+            BlockSetting, rows.Count(r => r.BlockStatus == BlockStatuses.Confirmed));
     }
 
     /// <summary>Every update missing somewhere (by KB), most computers first, then approved ones no computer misses (pure).</summary>

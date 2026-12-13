@@ -621,13 +621,18 @@ export interface LapsPassword { computer: string; account?: string; password: st
 export interface PendingUpdate { title: string; kb?: string; severity?: string }
 export interface UpdateInstallResult { at: string; installed: number; failed: number; rebootRequired: boolean; error?: string }
 export type UpdateStatus = 'installing' | 'requested' | 'reboot' | 'pending' | 'stale' | 'ok' | 'unknown'
+export type BlockStatus = 'confirmed' | 'notBlocked' | 'stale' | 'unknown'
+export interface UpdateBlockState { blocked: boolean; appliedByAgent: boolean; missing: string[]; checkedUtc: string; error?: string }
+export interface UpdateBlockSetting { enabled: boolean; changedBy?: string; changedUtc?: string }
 export interface DeviceUpdateRow {
   agentId: string; machine: string; online: boolean; os?: string; lastUpdateInstalled?: string; daysSinceUpdate?: number; rebootPending: boolean
   pending?: number; updates: PendingUpdate[]; scanUtc?: string; lastInstall?: UpdateInstallResult; installRequestedUtc?: string; status: UpdateStatus
+  block?: UpdateBlockState; blockStatus: BlockStatus
 }
 export interface UpdateCatalogItem { kb: string; title: string; severity?: string; devices: number; approved: boolean; approvedBy?: string; approvedUtc?: string }
 export interface UpdatesOverview {
   devices: number; upToDate: number; withPending: number; stale: number; rebootPending: number; rows: DeviceUpdateRow[]; catalog: UpdateCatalogItem[]
+  block?: UpdateBlockSetting; blockConfirmed: number
 }
 
 export interface RoleTemplate { id: string; name: string; ouDn?: string; groups: string[]; department?: string; title?: string }

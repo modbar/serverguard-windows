@@ -197,6 +197,12 @@ public static class OperationsModule
             return Results.Ok(new { count = n });
         });
         g.MapPost("/scan", (UpdateRequest req, UpdatesService s) => Results.Ok(new { count = s.RequestScan(req) }));
+        g.MapPost("/block", async (UpdateBlockRequest req, HttpContext ctx, UpdatesService s, IAuditLog audit) =>
+        {
+            var setting = s.SetBlock(req.Enabled, Actor(ctx));
+            await Audit(audit, ctx, req.Enabled ? "updates.block" : "updates.unblock", "all computers (agent)");
+            return Results.Ok(setting);
+        });
         g.MapPost("/restart", async (UpdateRequest req, HttpContext ctx, UpdatesService s, IAuditLog audit) =>
         {
             var n = s.RestartPending(req, Actor(ctx));

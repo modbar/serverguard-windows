@@ -83,6 +83,12 @@ public sealed class WindowsUpdater
     private DateTimeOffset? _scanUtc;
     private UpdateInstallResult? _lastInstall;
     private readonly Dictionary<string, DateTimeOffset> _attempts = new(StringComparer.OrdinalIgnoreCase);
+    private readonly UpdateBlocker _blocker = new();
+    private UpdateBlockState? _block;
+    private UpdateBlockState? _blockSent;
+
+    /// <summary>The block confirmation is re-sent at least this often, so the server knows it still holds.</summary>
+    private static readonly TimeSpan BlockConfirmEvery = TimeSpan.FromHours(6);
 
     public void Tick(ServerClient client, Guid agentId, string secret, CancellationToken ct)
     {
@@ -98,16 +104,35 @@ public sealed class WindowsUpdater
         }, ct);
     }
 
-    private AgentUpdateReport Report(bool installing) => new(_pending, _updates, _scanUtc, _lastInstall, installing);
+    private AgentUpdateReport Report(bool installing) => new(_pending, _updates, _scanUtc, _lastInstall, installing, _block);
+
+    private async Task ReportAsync(ServerClient client, Guid agentId, string secret, bool installing, CancellationToken ct)
+    {
+        await client.ReportUpdatesAsync(agentId, secret, Report(installing), ct);
+        _blockSent = _block;
+    }
 
     private async Task SyncAsync(ServerClient client, Guid agentId, string secret, CancellationToken ct)
     {
         var orders = await client.GetUpdateOrdersAsync(agentId, secret, ct);
         if (orders is null) return; // server without the Operations module
+
+        // "Stop Windows Update": make sure it holds on this computer, then confirm to the server.
+        var (block, wrote) = _blocker.Enforce(orders.BlockUpdates, DateTimeOffset.UtcNow);
+        _block = block;
+        if (wrote)
+        {
+            // The Windows Update service reads its policy when it starts: restart it so the stop applies now.
+            var (ok, output) = await Probes.RunAsync("powershell.exe",
+                Args("Restart-Service -Name wuauserv -Force -ErrorAction Stop"), TimeSpan.FromMinutes(2), ct);
+            if (!ok) AgentLog.Write($"Windows Update stop: could not restart the Windows Update service: {Trim(output)}");
+        }
+        var confirm = UpdateBlocker.ShouldSend(block, _blockSent, BlockConfirmEvery);
+
         if (orders.InstallNow)
         {
             AgentLog.Write("Windows Update: installing (requested from the dashboard)");
-            await client.ReportUpdatesAsync(agentId, secret, Report(installing: true), ct);
+            await ReportAsync(client, agentId, secret, installing: true, ct);
             _lastInstall = await InstallAsync(null, ct);
             AgentLog.Write($"Windows Update: {_lastInstall.Installed} installed, {_lastInstall.Failed} failed, restart required: {_lastInstall.RebootRequired} {_lastInstall.Error}");
             await ScanAsync(ct);
@@ -116,14 +141,14 @@ public sealed class WindowsUpdater
         {
             AgentLog.Write($"Windows Update: installing approved {string.Join(", ", approved)}");
             foreach (var kb in approved) _attempts[kb] = DateTimeOffset.UtcNow;
-            await client.ReportUpdatesAsync(agentId, secret, Report(installing: true), ct);
+            await ReportAsync(client, agentId, secret, installing: true, ct);
             _lastInstall = await InstallAsync(approved, ct);
             AgentLog.Write($"Windows Update: {_lastInstall.Installed} installed, {_lastInstall.Failed} failed, restart required: {_lastInstall.RebootRequired} {_lastInstall.Error}");
             await ScanAsync(ct);
         }
         else if (orders.ScanNow || DateTimeOffset.UtcNow - _lastScan > ScanInterval) await ScanAsync(ct);
-        else return;
-        await client.ReportUpdatesAsync(agentId, secret, Report(installing: false), ct);
+        else if (!confirm) return;
+        await ReportAsync(client, agentId, secret, installing: false, ct);
     }
 
     private async Task ScanAsync(CancellationToken ct)
