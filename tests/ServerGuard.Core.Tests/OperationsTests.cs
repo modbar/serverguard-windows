@@ -315,6 +315,50 @@ public class SelfServiceAndLifecycleTests : IDisposable
         Assert.True(reset.IsEnrolled("mona.adel"));
     }
 
+    private sealed class StubHomes(string? answer) : IHomeFolderProvisioner
+    {
+        public List<string> Asked { get; } = [];
+        public Task<string?> ProvisionNewUserAsync(string sam, CancellationToken ct = default) { Asked.Add(sam); return Task.FromResult(answer); }
+    }
+
+    [Theory]
+    [InlineData("failed: access denied", false)]
+    [InlineData(@"ok: \\fs1\Users$\mona.adel as H:", true)]
+    public async Task Joiner_home_folder_is_a_step_and_never_fails_onboarding(string answer, bool ok)
+    {
+        var ps = Ad();
+        ps.Responder = c => c.Name switch
+        {
+            "New-ADUser" => FakeExecutor.Ok(new Dictionary<string, object?> { ["DistinguishedName"] = "CN=Mona Adel,DC=contoso,DC=com" }),
+            "Get-ADDomain" => FakeExecutor.Ok(new Dictionary<string, object?> { ["DNSRoot"] = "contoso.com" }),
+            _ => Ad().Responder!(c),
+        };
+        var homes = new StubHomes(answer);
+        var svc = new LifecycleService(new DirectoryService(ps), ps, Reset(ps), TimeProvider.System, NullLogger<LifecycleService>.Instance, homes);
+
+        var r = await svc.OnboardAsync(new OnboardRequest(null, "Mona", "Adel", "mona.adel", null, null, null), "admin", default);
+        Assert.Equal("mona.adel", r.SamAccountName);
+        Assert.Equal(["mona.adel"], homes.Asked);
+        var step = Assert.Single(svc.History()[0].Steps, s => s.Step == "home-folder");
+        Assert.Equal(ok, step.Ok);
+        Assert.Equal(answer, step.Detail);
+    }
+
+    [Fact]
+    public async Task Joiner_without_auto_home_folder_has_no_step()
+    {
+        var ps = Ad();
+        ps.Responder = c => c.Name switch
+        {
+            "New-ADUser" => FakeExecutor.Ok(new Dictionary<string, object?> { ["DistinguishedName"] = "CN=Mona Adel,DC=contoso,DC=com" }),
+            "Get-ADDomain" => FakeExecutor.Ok(new Dictionary<string, object?> { ["DNSRoot"] = "contoso.com" }),
+            _ => Ad().Responder!(c),
+        };
+        var svc = new LifecycleService(new DirectoryService(ps), ps, Reset(ps), TimeProvider.System, NullLogger<LifecycleService>.Instance, new StubHomes(null));
+        await svc.OnboardAsync(new OnboardRequest(null, "Mona", "Adel", "mona.adel", null, null, null), "admin", default);
+        Assert.DoesNotContain(svc.History()[0].Steps, s => s.Step == "home-folder");
+    }
+
     public void Dispose()
     {
         JsonFile.DataDirectory = _previous;

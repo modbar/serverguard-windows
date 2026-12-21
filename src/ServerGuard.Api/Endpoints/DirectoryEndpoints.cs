@@ -1,3 +1,5 @@
+using Microsoft.AspNetCore.Mvc;
+using ServerGuard.Api.Auth;
 using ServerGuard.Core.Auditing;
 using ServerGuard.Core.Directory;
 using ServerGuard.Core.Security;
@@ -27,18 +29,30 @@ public static class DirectoryEndpoints
         // ---- Users
         view.MapGet("/users", (string? ou, DirectoryService s, CancellationToken ct) => EndpointHelpers.Query(() => s.GetUsersAsync(ou, ct)));
         view.MapGet("/user", (string id, DirectoryService s, CancellationToken ct) => EndpointHelpers.Query(() => s.GetUserAsync(id, ct)));
-        manage.MapPost("/users", (NewUserRequest req, HttpContext ctx, DirectoryService s, IAuditLog a) =>
-            EndpointHelpers.Audited(ctx, a, "directory.user.create", req.SamAccountName, async () => (object?)await s.CreateUserAsync(req)));
+        manage.MapPost("/users", (NewUserRequest req, HttpContext ctx, DirectoryService s, IAuditLog a, [FromServices] IHomeFolderProvisioner? homes) =>
+            EndpointHelpers.Audited(ctx, a, "directory.user.create", req.SamAccountName, async () =>
+            {
+                var created = await s.CreateUserAsync(req);
+                var homeFolder = await AutoHomeFolderAsync(ctx, a, homes, created.SamAccountName);
+                return (object?)new { created.SamAccountName, created.DistinguishedName, created.GeneratedPassword, homeFolder };
+            }));
         manage.MapPut("/user", (string id, UpdateUserRequest req, HttpContext ctx, DirectoryService s, IAuditLog a) =>
             EndpointHelpers.Audited(ctx, a, "directory.user.update", id, () => s.UpdateUserAsync(id, req)));
         manage.MapDelete("/user", (string id, HttpContext ctx, DirectoryService s, IAuditLog a) =>
             EndpointHelpers.Audited(ctx, a, "directory.user.delete", id, () => s.DeleteUserAsync(id)));
-        manage.MapPost("/users/import", async (List<NewUserRequest> rows, HttpContext ctx, DirectoryService s, IAuditLog a) =>
+        manage.MapPost("/users/import", async (List<NewUserRequest> rows, HttpContext ctx, DirectoryService s, IAuditLog a, [FromServices] IHomeFolderProvisioner? homes) =>
         {
             var results = await s.ImportUsersAsync(rows);
             await a.AppendAsync(new AuditEvent(ctx.User.Identity?.Name ?? "?", "directory.user.import", $"{rows.Count} rows",
                 $"{results.Count(r => r.Success)} created, {results.Count(r => !r.Success)} failed", results.All(r => r.Success), AuthEndpoints.Ip(ctx)));
-            return Results.Ok(results);
+            var withHomes = new List<object>(results.Count);
+            foreach (var r in results)
+                withHomes.Add(new
+                {
+                    r.Row, r.SamAccountName, r.Success, r.Error, r.GeneratedPassword,
+                    homeFolder = r.Success ? await AutoHomeFolderAsync(ctx, a, homes, r.SamAccountName) : null,
+                });
+            return Results.Ok(withHomes);
         });
 
         helpdesk.MapPost("/user/reset-password", (string id, ResetPasswordRequest req, HttpContext ctx, DirectoryService s, IAuditLog a) =>
@@ -72,5 +86,14 @@ public static class DirectoryEndpoints
             EndpointHelpers.Audited(ctx, a, "directory.computer.delete", id, () => s.DeleteComputerAsync(id)));
 
         return api;
+    }
+
+    /// <summary>When IT turned on automatic home folders, creates one for a user just created. Never fails the user creation.</summary>
+    private static async Task<string?> AutoHomeFolderAsync(HttpContext ctx, IAuditLog audit, IHomeFolderProvisioner? homes, string sam)
+    {
+        if (homes is null || await homes.ProvisionNewUserAsync(sam, CancellationToken.None) is not { } result) return null;
+        await audit.AppendAsync(new AuditEvent(ctx.User.UserName(), "files.home.provision", sam, result,
+            result.StartsWith("ok", StringComparison.Ordinal), AuthEndpoints.Ip(ctx)));
+        return result;
     }
 }

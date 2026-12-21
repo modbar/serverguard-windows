@@ -2,8 +2,8 @@ import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import {
-  Alert, Autocomplete, Box, Button, Card, CardContent, Checkbox, Chip, Dialog, DialogActions, DialogContent, DialogTitle,
-  FormControlLabel, IconButton, LinearProgress, MenuItem, Stack, Switch, Tab, Table, TableBody, TableCell, TableContainer,
+  Alert, Box, Button, Card, CardContent, Checkbox, Chip, Dialog, DialogActions, DialogContent, DialogTitle,
+  FormControlLabel, IconButton, LinearProgress, Stack, Switch, Tab, Table, TableBody, TableCell, TableContainer,
   TableHead, TableRow, Tabs, TextField, Tooltip, Typography,
 } from '@mui/material'
 import AddIcon from '@mui/icons-material/CreateNewFolder'
@@ -15,12 +15,15 @@ import RefreshIcon from '@mui/icons-material/Refresh'
 import ShieldIcon from '@mui/icons-material/Shield'
 import type { Me } from '../api'
 import {
-  api, formatBytes, type AccessLevel, type AdGroup, type FolderAcl, type FsrmStatus, type Operation, type OpenFileInfo,
+  api, formatBytes, type AccessLevel, type FsrmStatus, type Operation, type OpenFileInfo,
   type QuotaInfo, type ScreenInfo, type SessionInfo, type ShareInfo,
 } from '../api'
 import { can } from '../perm'
 import { ConfirmDialog, QueryError, useNotify } from '../components/common'
 import { OperationDialog } from '../components/OperationDialog'
+import { IdentityInput, LevelSelect } from './shares/inputs'
+import { PermissionsDialog } from './shares/PermissionsDialog'
+import { HomeFolders } from './shares/HomeFolders'
 
 const q = (name: string) => `?name=${encodeURIComponent(name)}`
 
@@ -35,32 +38,13 @@ export function Shares({ me }: { me: Me }) {
         <Tab label={t('shares.tabShares')} />
         <Tab label={t('shares.tabConnected')} />
         <Tab label={t('shares.tabFsrm')} />
+        <Tab label={t('shares.tabHomes')} />
       </Tabs>
       {tab === 0 && <ShareList manage={manage} />}
       {tab === 1 && <Connected manage={manage} />}
       {tab === 2 && <Fsrm manage={manage} />}
+      {tab === 3 && <HomeFolders manage={manage} />}
     </Stack>
-  )
-}
-
-/** Group/account picker: domain groups as suggestions, free text accepted (DOMAIN\name). */
-function IdentityInput({ value, onChange, label }: { value: string; onChange: (v: string) => void; label: string }) {
-  const groups = useQuery({ queryKey: ['groups'], queryFn: () => api.get<AdGroup[]>('/api/directory/groups'), retry: false })
-  return (
-    <Autocomplete freeSolo fullWidth options={(groups.data ?? []).filter(g => !g.isCritical || g.name.includes('Users')).map(g => g.samAccountName)}
-      inputValue={value} onInputChange={(_, v) => onChange(v)}
-      renderInput={p => <TextField {...p} size="small" label={label} slotProps={{ htmlInput: { ...p.inputProps, dir: 'ltr' } }} />} />
-  )
-}
-
-function LevelSelect({ value, onChange }: { value: AccessLevel; onChange: (v: AccessLevel) => void }) {
-  const { t } = useTranslation()
-  return (
-    <TextField select size="small" value={value} onChange={e => onChange(e.target.value as AccessLevel)} sx={{ minWidth: 150 }}>
-      <MenuItem value="read">{t('shares.level.read')}</MenuItem>
-      <MenuItem value="modify">{t('shares.level.modify')}</MenuItem>
-      <MenuItem value="fullControl">{t('shares.level.fullControl')}</MenuItem>
-    </TextField>
   )
 }
 
@@ -193,69 +177,6 @@ function CreateShareDialog({ onClose }: { onClose: () => void }) {
         <Button onClick={onClose}>{t('common.cancel')}</Button>
         <Button variant="contained" disabled={!f.name || !path || create.isPending} onClick={() => create.mutate()}>{t('common.create')}</Button>
       </DialogActions>
-    </Dialog>
-  )
-}
-
-function PermissionsDialog({ share, manage, onClose }: { share: ShareInfo; manage: boolean; onClose: () => void }) {
-  const { t } = useTranslation()
-  const qc = useQueryClient()
-  const notify = useNotify()
-  const key = ['share-acl', share.name]
-  const acl = useQuery({ queryKey: key, queryFn: () => api.get<FolderAcl>(`/api/files/share/permissions${q(share.name)}`) })
-  const [identity, setIdentity] = useState('')
-  const [level, setLevel] = useState<AccessLevel>('modify')
-  const grant = useMutation({
-    mutationFn: () => api.post(`/api/files/share/permissions${q(share.name)}`, { identity, level }),
-    onSuccess: () => { notify(t('shares.granted')); setIdentity(''); void qc.invalidateQueries({ queryKey: key }) },
-    onError: e => notify(e.message, 'error'),
-  })
-  const revoke = useMutation({
-    mutationFn: (sid: string) => api.post(`/api/files/share/permissions/revoke${q(share.name)}`, { identity: sid }),
-    onSuccess: () => { notify(t('shares.revoked')); void qc.invalidateQueries({ queryKey: key }) },
-    onError: e => notify(e.message, 'error'),
-  })
-  const protectedSids = ['S-1-5-18', 'S-1-5-32-544']
-
-  return (
-    <Dialog open onClose={onClose} maxWidth="md" fullWidth>
-      <DialogTitle>{t('shares.permissions')}: {share.name}</DialogTitle>
-      <DialogContent>
-        <Typography variant="body2" color="text.secondary" sx={{ direction: 'ltr', textAlign: 'start', mb: 1 }}>{share.path}</Typography>
-        {acl.isError && <QueryError error={acl.error} />}
-        {acl.data && !acl.data.inheritanceEnabled && <Chip size="small" color="success" variant="outlined" label={t('shares.inheritanceOff')} sx={{ mb: 1 }} />}
-        {acl.data?.inheritanceEnabled && <Alert severity="info" sx={{ mb: 1 }}>{t('shares.inheritanceOn')}</Alert>}
-        <Table size="small">
-          <TableHead>
-            <TableRow>
-              <TableCell>{t('shares.group')}</TableCell><TableCell>{t('shares.access')}</TableCell>
-              <TableCell>{t('shares.appliesTo')}</TableCell><TableCell />
-            </TableRow>
-          </TableHead>
-          <TableBody>
-            {acl.data?.entries.map((e, i) => (
-              <TableRow key={i}>
-                <TableCell sx={{ direction: 'ltr' }}>{e.identity}{e.type === 'Deny' && <Chip size="small" color="error" label="Deny" sx={{ mx: 1 }} />}</TableCell>
-                <TableCell>{t(`shares.rights.${e.rights}`, { defaultValue: e.rights })}</TableCell>
-                <TableCell><Typography variant="caption">{e.inherited ? t('shares.inherited') : t(`shares.applies.${e.appliesTo}`, { defaultValue: e.appliesTo })}</Typography></TableCell>
-                <TableCell align="right">
-                  {manage && !e.inherited && !protectedSids.includes(e.sid) && e.sid !== 'S-1-3-0' && (
-                    <Tooltip title={t('shares.revoke')}><IconButton size="small" onClick={() => revoke.mutate(e.sid)}><RemoveIcon /></IconButton></Tooltip>
-                  )}
-                </TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-        {manage && (
-          <Stack direction="row" spacing={1} sx={{ mt: 2 }} alignItems="center">
-            <IdentityInput label={t('shares.group')} value={identity} onChange={setIdentity} />
-            <LevelSelect value={level} onChange={setLevel} />
-            <Button variant="contained" disabled={!identity || grant.isPending} onClick={() => grant.mutate()}>{t('shares.grant')}</Button>
-          </Stack>
-        )}
-      </DialogContent>
-      <DialogActions><Button onClick={onClose}>{t('common.close')}</Button></DialogActions>
     </Dialog>
   )
 }

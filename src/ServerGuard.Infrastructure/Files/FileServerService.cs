@@ -127,14 +127,64 @@ public sealed partial class FileServerService(IPowerShellExecutor ps)
         return r.Objects.FirstOrDefault()?.Str("Path") ?? throw new DirectoryValidationException($"Share '{name}' not found.");
     }
 
-    public async Task<FolderAcl> GetPermissionsAsync(string share, CancellationToken ct = default) =>
-        NtfsPermissions.Read(await SharePathAsync(share, ct));
+    /// <summary>The share's root folder, refusing system shares (C$, ADMIN$, SYSVOL...) and drive roots.</summary>
+    public async Task<string> ShareRootAsync(string share, CancellationToken ct = default)
+    {
+        var n = ShareName(share);
+        var info = (await GetSharesAsync(ct)).FirstOrDefault(s => s.Name.Equals(n, StringComparison.OrdinalIgnoreCase))
+            ?? throw new DirectoryValidationException($"Share '{n}' not found.");
+        if (info.IsSystem) throw new DirectoryValidationException("Permissions of system shares are not managed here.");
+        return LocalPath(info.Path);
+    }
 
-    public async Task GrantAsync(string share, SharePermission grant, CancellationToken ct = default) =>
-        NtfsPermissions.Grant(await SharePathAsync(share, ct), grant);
+    /// <summary>A folder inside a share; <paramref name="path"/> is relative to the share's root (empty = the root).</summary>
+    public async Task<string> FolderAsync(string share, string? path, CancellationToken ct = default) =>
+        FolderPath.Resolve(await ShareRootAsync(share, ct), path);
 
-    public async Task RevokeAsync(string share, string identity, CancellationToken ct = default) =>
-        NtfsPermissions.Revoke(await SharePathAsync(share, ct), identity);
+    public async Task<FolderList> GetFoldersAsync(string share, string? path, CancellationToken ct = default)
+    {
+        var root = await ShareRootAsync(share, ct);
+        return FileErrors.Translate(() => NtfsPermissions.ListFolders(root, FolderPath.Resolve(root, path)));
+    }
+
+    public async Task<FolderAcl> GetPermissionsAsync(string share, string? path = null, CancellationToken ct = default)
+    {
+        var full = await FolderAsync(share, path, ct);
+        return FileErrors.Translate(() => NtfsPermissions.Read(full));
+    }
+
+    /// <summary>At the share's root a plain grant; deeper down, the folders above also get a "see the path" rule.</summary>
+    public async Task GrantAsync(string share, string? path, SharePermission grant, CancellationToken ct = default)
+    {
+        var root = await ShareRootAsync(share, ct);
+        var full = FolderPath.Resolve(root, path);
+        FileErrors.Translate(() =>
+        {
+            if (full.Equals(root, StringComparison.OrdinalIgnoreCase)) NtfsPermissions.Grant(full, grant);
+            else NtfsPermissions.GrantWithPath(root, full, grant);
+        });
+    }
+
+    public async Task RevokeAsync(string share, string? path, string identity, CancellationToken ct = default)
+    {
+        var full = await FolderAsync(share, path, ct);
+        FileErrors.Translate(() => NtfsPermissions.Revoke(full, identity));
+    }
+
+    public async Task RevokePathAsync(string share, string? path, string identity, CancellationToken ct = default)
+    {
+        var full = await FolderAsync(share, path, ct);
+        FileErrors.Translate(() => NtfsPermissions.RevokePath(full, identity));
+    }
+
+    public async Task SetInheritanceAsync(string share, string? path, bool enabled, CancellationToken ct = default)
+    {
+        var root = await ShareRootAsync(share, ct);
+        FileErrors.Translate(() => NtfsPermissions.SetInheritance(root, FolderPath.Resolve(root, path), enabled));
+    }
+
+    public static string AuditTarget(string share, string? path) =>
+        string.IsNullOrWhiteSpace(path) ? share : $"{share}\\{path.Trim('\\', '/')}";
 
     // ---------------- who is connected ----------------
 

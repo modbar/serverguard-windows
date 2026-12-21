@@ -60,7 +60,8 @@ public sealed class LifecycleSettings
 /// leavers' OU, redirected folders archived, phone registration removed. Every step is recorded.
 /// </summary>
 [SupportedOSPlatform("windows")]
-public sealed class LifecycleService(DirectoryService directory, IPowerShellExecutor ps, PasswordResetService reset, TimeProvider clock, ILogger<LifecycleService> logger)
+public sealed class LifecycleService(DirectoryService directory, IPowerShellExecutor ps, PasswordResetService reset, TimeProvider clock, ILogger<LifecycleService> logger,
+    IHomeFolderProvisioner? homes = null)
 {
     private readonly string _templatesFile = JsonFile.PathOf("operations", "role-templates.json");
     private readonly string _historyFile = JsonFile.PathOf("operations", "lifecycle-history.json");
@@ -148,6 +149,8 @@ public sealed class LifecycleService(DirectoryService directory, IPowerShellExec
         var record = new LifecycleRecord { Kind = "onboard", User = created.SamAccountName, By = by, At = clock.GetUtcNow() };
         record.Steps.Add(new("account", true, created.DistinguishedName));
         if (t is not null) record.Steps.Add(new("groups", true, $"{t.Name}: {string.Join(", ", t.Groups)}"));
+        if (homes is not null && await homes.ProvisionNewUserAsync(created.SamAccountName, ct) is { } home)
+            record.Steps.Add(new("home-folder", home.StartsWith("ok", StringComparison.Ordinal), home));
         EnrollStart? enroll = null;
         if (req.EnrollReset)
         {

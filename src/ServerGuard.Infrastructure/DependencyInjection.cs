@@ -61,6 +61,9 @@ public static class DependencyInjection
             services.AddSingleton<Join.IOfflineJoinProvisioner, Join.DjoinProvisioner>();
             services.AddSingleton<Join.JoinService>();
             services.AddSingleton<Files.FileServerService>();
+            services.AddSingleton<Files.HomeFolderService>();
+            services.AddSingleton<ServerGuard.Core.Directory.IHomeFolderProvisioner>(sp =>
+                OperatingSystem.IsWindows() ? sp.GetRequiredService<Files.HomeFolderService>() : throw new PlatformNotSupportedException());
             services.AddSingleton<Security.EventCollector>();
             services.AddSingleton<Security.CanaryService>();
         }

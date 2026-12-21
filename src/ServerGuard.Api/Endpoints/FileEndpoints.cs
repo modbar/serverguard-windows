@@ -2,6 +2,8 @@ using System.Runtime.Versioning;
 using ServerGuard.Api.Auth;
 using ServerGuard.Api.Operations;
 using ServerGuard.Core.Auditing;
+using ServerGuard.Core.Directory;
+using ServerGuard.Core.Execution;
 using ServerGuard.Core.Security;
 using ServerGuard.Infrastructure.Files;
 
@@ -27,12 +29,63 @@ public static class FileEndpoints
             EndpointHelpers.Audited(ctx, a, "files.share.update", name, () => s.UpdateShareAsync(name, req)));
         manage.MapDelete("/share", (string name, HttpContext ctx, FileServerService s, IAuditLog a) =>
             EndpointHelpers.Audited(ctx, a, "files.share.remove", name, () => s.RemoveShareAsync(name), "folder kept"));
-        view.MapGet("/share/permissions", (string name, FileServerService s, CancellationToken ct) =>
-            EndpointHelpers.Query(() => s.GetPermissionsAsync(name, ct)));
-        manage.MapPost("/share/permissions", (string name, SharePermission req, HttpContext ctx, FileServerService s, IAuditLog a) =>
-            EndpointHelpers.Audited(ctx, a, "files.permission.grant", name, () => s.GrantAsync(name, req), $"{req.Identity}:{req.Level}"));
-        manage.MapPost("/share/permissions/revoke", (string name, RevokeRequest req, HttpContext ctx, FileServerService s, IAuditLog a) =>
-            EndpointHelpers.Audited(ctx, a, "files.permission.revoke", name, () => s.RevokeAsync(name, req.Identity), req.Identity));
+        // "path" is a folder inside the share, relative to its root; empty or missing = the share's own folder.
+        view.MapGet("/share/folders", (string name, string? path, FileServerService s, CancellationToken ct) =>
+            EndpointHelpers.Query(() => s.GetFoldersAsync(name, path, ct)));
+        view.MapGet("/share/permissions", (string name, string? path, FileServerService s, CancellationToken ct) =>
+            EndpointHelpers.Query(() => s.GetPermissionsAsync(name, path, ct)));
+        manage.MapPost("/share/permissions", (string name, string? path, SharePermission req, HttpContext ctx, FileServerService s, IAuditLog a) =>
+            EndpointHelpers.Audited(ctx, a, "files.permission.grant", FileServerService.AuditTarget(name, path),
+                () => s.GrantAsync(name, path, req), $"{req.Identity}:{req.Level}"));
+        manage.MapPost("/share/permissions/revoke", (string name, string? path, RevokeRequest req, HttpContext ctx, FileServerService s, IAuditLog a) =>
+            EndpointHelpers.Audited(ctx, a, "files.permission.revoke", FileServerService.AuditTarget(name, path),
+                () => s.RevokeAsync(name, path, req.Identity), req.Identity));
+        manage.MapPost("/share/permissions/revoke-path", (string name, string? path, RevokeRequest req, HttpContext ctx, FileServerService s, IAuditLog a) =>
+            EndpointHelpers.Audited(ctx, a, "files.permission.revoke-path", FileServerService.AuditTarget(name, path),
+                () => s.RevokePathAsync(name, path, req.Identity), req.Identity));
+        manage.MapPost("/share/inheritance", (string name, string? path, InheritanceRequest req, HttpContext ctx, FileServerService s, IAuditLog a) =>
+            EndpointHelpers.Audited(ctx, a, "files.inheritance.set", FileServerService.AuditTarget(name, path),
+                () => s.SetInheritanceAsync(name, path, req.Enabled), req.Enabled ? "inherit from parent" : "private (copied)"));
+
+        // ---- Private home folders (Users$ share + AD HomeDirectory/HomeDrive)
+        view.MapGet("/home-folders/settings", (HomeFolderService h) => Results.Ok(h.GetSettings()));
+        manage.MapPut("/home-folders/settings", (HomeFolderSettings req, HttpContext ctx, HomeFolderService h, IAuditLog a) =>
+            EndpointHelpers.Audited(ctx, a, "files.home.settings", req.Root, () => Task.FromResult<object?>(h.SaveSettings(req)),
+                $"share={req.ShareName} drive={req.DriveLetter} auto={req.AutoCreate}"));
+        manage.MapPost("/home-folders/setup", (HttpContext ctx, HomeFolderService h, IAuditLog a) =>
+            EndpointHelpers.Audited(ctx, a, "files.home.setup", h.GetSettings().Root, async () => (object?)await h.SetupAsync(ctx.RequestAborted)));
+        view.MapGet("/home-folders", (HomeFolderService h, CancellationToken ct) => EndpointHelpers.Query(() => h.ListAsync(ct)));
+        manage.MapPost("/home-folders/user", (string sam, bool? repair, HttpContext ctx, HomeFolderService h, IAuditLog a) =>
+            EndpointHelpers.Audited(ctx, a, "files.home.provision", sam, async () =>
+            {
+                var r = await h.ProvisionAsync(sam, repair == true, ctx.RequestAborted);
+                return r.Success ? r : throw new DirectoryValidationException(r.Message);
+            }, repair == true ? "repair" : null));
+        manage.MapPost("/home-folders/remove", (string sam, HttpContext ctx, HomeFolderService h, IAuditLog a) =>
+            EndpointHelpers.Audited(ctx, a, "files.home.remove", sam, () => h.RemoveAsync(sam, ctx.RequestAborted), "folder kept"));
+        manage.MapPost("/home-folders/provision", async (ProvisionRequest req, HttpContext ctx, HomeFolderService h, IAuditLog a, OperationTracker ops) =>
+        {
+            IReadOnlyList<string> sams;
+            try { sams = await h.TargetsAsync(req, ctx.RequestAborted); }
+            catch (Exception ex) when (ex is DirectoryValidationException or PowerShellExecutionException) { return Results.BadRequest(new { error = ex.Message }); }
+            try
+            {
+                var user = ctx.User.UserName();
+                var ip = AuthEndpoints.Ip(ctx);
+                var target = req.Group is { Length: > 0 } g ? $"group {g}" : $"{sams.Count} users";
+                var op = ops.Start("files.home.provision.bulk", user, ip, target, async (op, ct) =>
+                {
+                    op.Log($"Creating private folders for {sams.Count} user(s)...");
+                    var results = await h.ProvisionManyAsync(sams, op.Log, ct);
+                    var failed = results.Count(r => !r.Success);
+                    await a.AppendAsync(new AuditEvent(user, "files.home.provision.bulk", target,
+                        $"{results.Count - failed} ok, {failed} failed", failed == 0, ip));
+                    return failed == 0;
+                });
+                return Results.Accepted($"/api/operations/{op.Id}", op.Snapshot());
+            }
+            catch (InvalidOperationException ex) { return Results.Conflict(new { error = ex.Message }); }
+        });
 
         // ---- Who is connected
         view.MapGet("/sessions", (FileServerService s, CancellationToken ct) => EndpointHelpers.Query(() => s.GetSessionsAsync(ct)));

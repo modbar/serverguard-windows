@@ -13,7 +13,14 @@ public sealed record NewShareRequest(
 
 public sealed record UpdateShareRequest(string? Description, bool? AccessBased, bool? Encrypt);
 
-public sealed record AclEntry(string Identity, string Sid, string Rights, string Type, bool Inherited, string AppliesTo);
+/// <param name="PathOnly">A "see the path" rule: lists this folder only, so the account can reach a folder deeper down.</param>
+public sealed record AclEntry(string Identity, string Sid, string Rights, string Type, bool Inherited, string AppliesTo, bool PathOnly = false);
+
+public sealed record FolderNode(string Name, string RelativePath, bool HasChildren, bool InheritanceEnabled, bool HasExplicitRules);
+
+public sealed record FolderList(IReadOnlyList<FolderNode> Folders, bool Truncated);
+
+public sealed record InheritanceRequest(bool Enabled);
 
 public sealed record FolderAcl(string Path, string? Owner, bool InheritanceEnabled, IReadOnlyList<AclEntry> Entries);
 

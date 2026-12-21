@@ -342,7 +342,13 @@ export interface PasswordPolicy {
 
 export type AccessLevel = 'read' | 'modify' | 'fullControl'
 export interface ShareInfo { name: string; path: string; description?: string; accessBased: boolean; encrypted: boolean; currentUsers: number; isSystem: boolean }
-export interface AclEntry { identity: string; sid: string; rights: string; type: string; inherited: boolean; appliesTo: string }
+export interface AclEntry { identity: string; sid: string; rights: string; type: string; inherited: boolean; appliesTo: string; pathOnly: boolean }
+export interface FolderNode { name: string; relativePath: string; hasChildren: boolean; inheritanceEnabled: boolean; hasExplicitRules: boolean }
+export interface FolderList { folders: FolderNode[]; truncated: boolean }
+export interface HomeFolderSettings { root?: string | null; shareName: string; driveLetter: string; autoCreate: boolean }
+export type HomeStatus = 'none' | 'ok' | 'missingFolder' | 'elsewhereConfigured' | 'needsRepair'
+export interface HomeFolderUser { sam: string; name?: string; homeDirectory?: string; homeDrive?: string; status: HomeStatus; alsoHasAccess: string[] }
+export interface HomeSetupResult { root: string; share: string; warnings: string[] }
 export interface FolderAcl { path: string; owner?: string; inheritanceEnabled: boolean; entries: AclEntry[] }
 export interface SessionInfo { sessionId: string; user?: string; computer?: string; openFiles: number; seconds: number }
 export interface OpenFileInfo { fileId: string; path: string; user?: string; computer?: string; locks: number }
