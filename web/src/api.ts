@@ -433,8 +433,15 @@ export interface ThreatInfo { threatId: string; name?: string; severity?: string
 export interface SecuritySettings {
   autoBlock: boolean; blockHours: number; bruteForceThreshold: number; bruteForceWindowMinutes: number; sprayDistinctUsers: number
   sprayWindowMinutes: number; kerberoastServices: number; whitelist: string[]; ransomwareBlockSmb: boolean; ransomwareDisableAccount: boolean
-  respondToFileScreen: boolean; integrityPaths: string[]
+  respondToFileScreen: boolean; integrityPaths: string[]; trustedPrograms?: string[]
 }
+export type DecoyVerdict = 'Trusted' | 'Mistake' | 'Unknown' | 'Change' | 'LocalProgram'
+export interface DecoyAccess {
+  at: string; path: string; action: 'read' | 'write' | 'delete'; source: 'share' | 'local'; user?: string; ip?: string; process?: string
+  device?: string; knownIp: boolean; verdict: DecoyVerdict | ''; zeroTier: boolean
+}
+export interface Canary { share: string; sharePath: string; path: string; createdUtc: string; state: 'ok' | 'changed' | 'missing'; last?: DecoyAccess }
+export interface DecoyAudit { status: { share: boolean; fileSystem: boolean; error?: string }; readError?: string }
 export interface FimStatus { baselineUtc?: string; files: number; paths: string[]; changes: { path: string; change: string; detectedUtc: string }[]; lastCheckUtc?: string }
 
 // ---------------- Cloud ----------------

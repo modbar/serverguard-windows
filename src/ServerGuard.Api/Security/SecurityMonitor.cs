@@ -20,13 +20,15 @@ public sealed record RansomBlock(string User, IReadOnlyList<string> Shares, stri
 public sealed class SecurityMonitor(
     EventCollector events, ThreatDetector detector, DetectionStore store, FirewallService firewall, CanaryService canaries,
     IntegrityService integrity, FileServerService files, DirectoryService directory, AlertService alerts, IAuditLog audit,
-    SecuritySettingsStore settings, ILogger<SecurityMonitor> logger) : BackgroundService
+    SecuritySettingsStore settings, DecoyAccessLog decoyLog, KnownDevices knownDevices, ILogger<SecurityMonitor> logger) : BackgroundService
 {
     private readonly Channel<CanaryTrip> _trips = Channel.CreateUnbounded<CanaryTrip>();
     private readonly string _blocksFile = JsonFile.PathOf("security", "ransom-blocks.json");
 
     public string? EventLogError => events.LastError;
     public DateTimeOffset? LastPoll => events.LastPoll;
+    /// <summary>Why decoy accesses could not be read from the Security log, if they could not.</summary>
+    public string? DecoyError { get; private set; }
 
     public IReadOnlyList<RansomBlock> RansomBlocks() => JsonFile.Load<List<RansomBlock>>(_blocksFile) ?? [];
 
@@ -43,6 +45,7 @@ public sealed class SecurityMonitor(
             {
                 await PollEventsAsync(stoppingToken);
                 if (tick % 2 == 0) canaries.Verify();
+                await ProcessDecoyAccessAsync(stoppingToken);
                 if (tick % 10 == 0) await firewall.ExpireAsync(stoppingToken);
                 if (tick % 30 == 5) CheckIntegrity();
             }
@@ -81,21 +84,83 @@ public sealed class SecurityMonitor(
     private async Task HandleTripsAsync(CancellationToken ct)
     {
         await foreach (var trip in _trips.Reader.ReadAllAsync(ct))
+            _ = Task.Run(() => HandleTripAsync(trip, ct), ct);
+    }
+
+    /// <summary>
+    /// A decoy is now changed or missing: one alert for that state. When the Security log names who did it, the access
+    /// handler already responded to that user; only without it are the users with files open on the share suspected.
+    /// </summary>
+    private async Task HandleTripAsync(CanaryTrip trip, CancellationToken ct)
+    {
+        try
         {
-            try
+            var detail = $"Decoy file {trip.Canary.Path} was {trip.Change}.";
+            var audited = canaries.AuditStatus().Share;
+            if (audited)
             {
-                var users = await files.UsersWithOpenFilesAsync(trip.Canary.SharePath, trip.Canary.Path, ct);
-                var detail = $"Decoy file {trip.Canary.Path} was {trip.Change}.";
-                store.Add([new Detection("ransomware-canary", DetectionSeverity.Critical, $"Ransomware activity on share {trip.Canary.Share}",
-                    detail + (users.Count > 0 ? $" Suspects: {string.Join(", ", users)}" : " No user had files open; check the connected users."), trip.At,
-                    null, users.FirstOrDefault())]);
-                // Act only on a precise signal (few suspects); a broad list would lock out the whole company.
-                if (users.Count is > 0 and <= 3) await RespondAsync(users, detail, ct);
-                else alerts.Raise($"canary:{trip.Canary.Path}", Severity.Critical, "security", $"Ransomware decoy touched on {trip.Canary.Share}",
-                    detail + " Automatic response skipped: the user could not be identified.", trip.Canary.Share);
+                await Task.Delay(TimeSpan.FromSeconds(45), ct); // the 5145/4663 events are read every 30 s
+                var named = decoyLog.List(trip.Canary.Path, 5).FirstOrDefault(a => a.Action != "read" && a.At >= trip.At.AddMinutes(-2));
+                if (named is not null)
+                {
+                    alerts.Raise($"canary:{trip.Canary.Path}:state", Severity.Critical, "security", $"Ransomware decoy {trip.Change} on {trip.Canary.Share}",
+                        $"{detail} {DecoyAlerts.Detail(named)} Restore it on Security > Ransomware.", trip.Canary.Share);
+                    return;
+                }
             }
-            catch (Exception ex) when (ex is not OperationCanceledException) { logger.LogError(ex, "Canary response failed"); }
+            var users = await files.UsersWithOpenFilesAsync(trip.Canary.SharePath, trip.Canary.Path, ct);
+            store.Add([new Detection("ransomware-canary", DetectionSeverity.Critical, $"Ransomware activity on share {trip.Canary.Share}",
+                detail + (users.Count > 0 ? $" Suspects: {string.Join(", ", users)}" : " No user had files open; check the connected users."), trip.At,
+                null, users.FirstOrDefault())]);
+            // Act only on a precise signal (few suspects); a broad list would lock out the whole company.
+            if (users.Count is > 0 and <= 3) await RespondAsync(users, detail, ct);
+            alerts.Raise($"canary:{trip.Canary.Path}:state", Severity.Critical, "security", $"Ransomware decoy {trip.Change} on {trip.Canary.Share}",
+                detail + (users.Count is > 0 and <= 3 ? $" Suspects cut off: {string.Join(", ", users)}." :
+                    audited ? " The Security log did not name who did it." : " Turn on decoy auditing to see who did it.") + " Restore it on Security > Ransomware.",
+                trip.Canary.Share);
         }
+        catch (Exception ex) when (ex is not OperationCanceledException) { logger.LogError(ex, "Canary response failed"); }
+    }
+
+    /// <summary>Reads who opened, changed or deleted a decoy (Security log), names the device, alerts and responds to changes.</summary>
+    private async Task ProcessDecoyAccessAsync(CancellationToken ct)
+    {
+        IReadOnlyList<DecoyAccess> found;
+        try { found = canaries.ReadEvents(); DecoyError = null; }
+        catch (Exception ex) when (ex is System.Diagnostics.Eventing.Reader.EventLogException or UnauthorizedAccessException)
+        {
+            DecoyError = ex.Message;
+            return;
+        }
+        if (found.Count == 0) return;
+        var s = settings.Get();
+        var done = new List<DecoyAccess>();
+        foreach (var raw in found)
+        {
+            var device = await knownDevices.ResolveAsync(raw.Ip, ct);
+            var (verdict, severity) = DecoyClassifier.Classify(raw, device.Known, s.TrustedPrograms);
+            var a = raw with { Device = device.Device, KnownIp = device.Known, Verdict = verdict.ToString(), ZeroTier = device.ZeroTier is not null };
+            done.Add(a);
+            canaries.RecordAccess(a);
+            if (verdict == DecoyVerdict.Trusted) continue;
+            var title = DecoyAlerts.Title(a, verdict);
+            var detail = DecoyAlerts.Detail(a);
+            store.Add([new Detection("ransomware-canary", severity, title, detail, a.At, a.Ip, a.User)]);
+            alerts.Raise(DecoyAlerts.Key(a), Map(severity), "security", title, detail + " Respond on Security > Ransomware.", a.User ?? a.Ip ?? a.Process);
+            // Only a change over a share by a named user gets the automatic response; reads only suggest actions.
+            if (verdict == DecoyVerdict.Change && a.Source == "share" && a.User is { } user) await RespondAsync([user], detail, ct);
+        }
+        decoyLog.Add(done);
+    }
+
+    /// <summary>Blocks a user on every share and remembers it, so it shows (and can be undone) on the Ransomware tab.</summary>
+    public async Task<int> BlockOnSharesAsync(string user, string reason, CancellationToken ct)
+    {
+        var shares = await files.BlockUserAsync(user, ct);
+        var blocks = RansomBlocks().Where(b => !b.User.Equals(user, StringComparison.OrdinalIgnoreCase)).ToList();
+        blocks.Add(new RansomBlock(user, shares, reason, DateTimeOffset.UtcNow, false));
+        JsonFile.Save(_blocksFile, blocks);
+        return shares.Count;
     }
 
     /// <summary>Cuts suspected users off every share (and optionally disables their AD account).</summary>

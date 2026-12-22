@@ -31,6 +31,8 @@ public sealed record DetectionSettings
     public bool RansomwareBlockSmb { get; init; } = true;
     public bool RansomwareDisableAccount { get; init; }
     public bool RespondToFileScreen { get; init; } = true;
+    /// <summary>Programs on the server allowed to touch the decoys (e.g. backup), by file name without .exe: logged, never alerted.</summary>
+    public IReadOnlyList<string> TrustedPrograms { get; init; } = [];
     public IReadOnlyList<string> IntegrityPaths { get; init; } = [];
 }
 

@@ -78,6 +78,8 @@ builder.Services.AddAgentRateLimits();
 builder.Services.AddSingleton(sp => new ServerGuard.Core.Security.ThreatDetector(
     () => sp.GetRequiredService<ServerGuard.Infrastructure.Security.SecuritySettingsStore>().Get()));
 builder.Services.AddSingleton<ServerGuard.Api.Security.SecurityMonitor>();
+builder.Services.AddSingleton<ServerGuard.Api.Security.KnownDevices>();
+builder.Services.AddSingleton<ServerGuard.Api.Security.DecoyResponder>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<ServerGuard.Api.Security.SecurityMonitor>());
 if (OperatingSystem.IsWindows())
 {

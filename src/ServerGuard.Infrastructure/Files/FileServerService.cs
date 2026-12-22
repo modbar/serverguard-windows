@@ -235,6 +235,13 @@ public sealed partial class FileServerService(IPowerShellExecutor ps)
         return done;
     }
 
+    /// <summary>Closes every SMB session of a user (they can reconnect unless blocked).</summary>
+    public async Task DisconnectUserAsync(string user, CancellationToken ct = default)
+    {
+        var r = await ps.InvokeAsync(PsCommand.Of("Close-SmbSession").With("ClientUserName", user).With("Force", true), ct);
+        r.EnsureSuccess();
+    }
+
     public async Task UnblockUserAsync(string user, CancellationToken ct = default)
     {
         foreach (var share in (await GetSharesAsync(ct)).Where(s => !s.IsSystem))

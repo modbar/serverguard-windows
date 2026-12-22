@@ -14,6 +14,8 @@ public static class SecurityEndpoints
     public sealed record BlockRequest(string Ip, string? Reason, int? Hours);
     public sealed record HardenRequest(bool AsrBlock, string ControlledFolderAccess);
     public sealed record UserRequest(string User);
+    public sealed record PathRequest(string Path);
+    public sealed record DecoyActionRequest(string Action, string? User, string? Ip);
 
     public static RouteGroupBuilder MapSecurityEndpoints(this RouteGroupBuilder api)
     {
@@ -88,11 +90,45 @@ public static class SecurityEndpoints
 
         // ---- Ransomware
         view.MapGet("/canaries", (CanaryService c) => Results.Ok(c.List()));
-        manage.MapPost("/canaries/deploy", (HttpContext ctx, CanaryService c, IAuditLog a) =>
-            EndpointHelpers.Audited(ctx, a, "security.canary.deploy", null, async () => (object?)(await c.DeployAsync()).Count));
-        manage.MapPost("/canaries/remove", async (HttpContext ctx, CanaryService c, IAuditLog a) =>
+        view.MapGet("/canaries/audit", (CanaryService c, SecurityMonitor mon) => Results.Ok(new { status = c.AuditStatus(), readError = mon.DecoyError }));
+        view.MapGet("/canaries/access", (string? path, DecoyAccessLog log) => Results.Ok(log.List(path, 20)));
+        manage.MapPost("/canaries/deploy", (HttpContext ctx, CanaryService c, IAuditLog a, Infrastructure.Monitoring.AlertService alerts) =>
+            EndpointHelpers.Audited(ctx, a, "security.canary.deploy", null, async () =>
+            {
+                var n = (await c.DeployAsync()).Count;
+                alerts.ResolveOthers("canary:", new HashSet<string>());
+                return (object?)n;
+            }));
+        manage.MapPost("/canaries/restore", (PathRequest req, HttpContext ctx, CanaryService c, IAuditLog a, Infrastructure.Monitoring.AlertService alerts) =>
+            EndpointHelpers.Audited(ctx, a, "security.canary.restore", req.Path, async () =>
+            {
+                var restored = await c.RestoreAsync(req.Path);
+                alerts.ResolveOthers("canary:" + restored.Path, new HashSet<string>());
+                return (object?)restored;
+            }));
+        manage.MapPost("/canaries/audit", (HttpContext ctx, CanaryService c, IAuditLog a) =>
+            EndpointHelpers.Audited(ctx, a, "security.canary.audit", null, async () => (object?)await c.ApplyAuditAsync()));
+        manage.MapPost("/canaries/respond", async (DecoyActionRequest req, HttpContext ctx, DecoyResponder r, IAuditLog a, CancellationToken ct) =>
+        {
+            if (!DecoyResponder.Actions.Contains(req.Action)) return Results.BadRequest(new { error = $"Unknown action '{req.Action}'." });
+            var target = req.User ?? req.Ip;
+            try
+            {
+                var message = await r.RunAsync(req.Action, req.User, req.Ip, ctx.User.UserName(), ct);
+                await a.AppendAsync(new AuditEvent(ctx.User.UserName(), $"security.canary.{req.Action}", target, message, true, AuthEndpoints.Ip(ctx)));
+                return Results.Ok(new { message });
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or KeyNotFoundException
+                or Core.Execution.PowerShellExecutionException or Core.Directory.DirectoryValidationException)
+            {
+                await a.AppendAsync(new AuditEvent(ctx.User.UserName(), $"security.canary.{req.Action}", target, ex.Message, false, AuthEndpoints.Ip(ctx)));
+                return Results.BadRequest(new { error = ex.Message });
+            }
+        });
+        manage.MapPost("/canaries/remove", async (HttpContext ctx, CanaryService c, IAuditLog a, Infrastructure.Monitoring.AlertService alerts) =>
         {
             c.Remove();
+            alerts.ResolveOthers("canary:", new HashSet<string>());
             await a.AppendAsync(new AuditEvent(ctx.User.UserName(), "security.canary.remove", null, null, true, AuthEndpoints.Ip(ctx)));
             return Results.Ok();
         });

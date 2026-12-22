@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { Fragment, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import {
@@ -12,7 +12,7 @@ import CheckIcon from '@mui/icons-material/CheckCircle'
 import ErrorIcon from '@mui/icons-material/Error'
 import type { Me } from '../api'
 import {
-  api, type BlockedIp, type DefenderOverview, type Detection, type FimStatus, type FirewallProfile, type Operation,
+  api, type BlockedIp, type Canary, type DecoyAccess, type DecoyAudit, type DefenderOverview, type Detection, type FimStatus, type FirewallProfile, type Operation,
   type SecurityOverview, type SecuritySettings, type ThreatInfo,
 } from '../api'
 import { ConfirmDialog, QueryError, fmtDate, useNotify } from '../components/common'
@@ -266,24 +266,79 @@ function Firewall({ manage }: { manage: boolean }) {
   )
 }
 
+type DecoyAction = 'disconnect' | 'block-shares' | 'disable-account' | 'block-ip' | 'zerotier-remove'
+
+/** The actions that make sense for one access: account actions need a user, IP actions an IP that is not the server. */
+function decoyActions(a: DecoyAccess): DecoyAction[] {
+  const list: DecoyAction[] = []
+  if (a.user) list.push('disconnect', 'block-shares', 'disable-account')
+  if (a.ip && a.source === 'share') list.push('block-ip')
+  if (a.ip && a.zeroTier) list.push('zerotier-remove')
+  return list
+}
+
+function AccessLine({ a }: { a: DecoyAccess }) {
+  const { t, i18n } = useTranslation()
+  const color = a.verdict === 'Change' || a.verdict === 'Unknown' ? 'error' : a.verdict === 'Trusted' ? 'default' : 'warning'
+  return (
+    <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
+      {a.verdict && <Chip size="small" color={color} label={t(`sec.decoy.verdict.${a.verdict}`)} />}
+      <Typography variant="body2">{t(`sec.decoy.action.${a.action}`)} · {fmtDate(a.at, i18n.language)}</Typography>
+      {a.user && <Typography variant="body2" dir="ltr">{a.user}</Typography>}
+      {a.ip && <Typography variant="body2" dir="ltr">{a.ip}{!a.knownIp && ` (${t('sec.decoy.unknownIp')})`}</Typography>}
+      {a.device && <Typography variant="body2" color="text.secondary">{t('sec.decoy.device')}: <span dir="ltr">{a.device}</span></Typography>}
+      {a.process && <Typography variant="body2" color="text.secondary">{t('sec.decoy.program')}: <span dir="ltr">{a.process.split('\\').pop()}</span></Typography>}
+    </Stack>
+  )
+}
+
+function DecoyHistory({ path }: { path: string }) {
+  const { t } = useTranslation()
+  const q = useQuery({ queryKey: ['canary-access', path], queryFn: () => api.get<DecoyAccess[]>(`/api/security/canaries/access?path=${encodeURIComponent(path)}`) })
+  if (q.isError) return <QueryError error={q.error} />
+  if (!q.data) return <LinearProgress />
+  if (q.data.length === 0) return <Typography variant="body2" color="text.secondary">{t('sec.decoy.noAccess')}</Typography>
+  return <Stack spacing={1}>{q.data.map((a, i) => <AccessLine key={i} a={a} />)}</Stack>
+}
+
 function Ransomware({ manage }: { manage: boolean }) {
   const { t, i18n } = useTranslation()
   const notify = useNotify()
   const qc = useQueryClient()
-  const canaries = useQuery({ queryKey: ['canaries'], queryFn: () => api.get<{ share: string; path: string; createdUtc: string }[]>('/api/security/canaries') })
+  const [open, setOpen] = useState<string | null>(null)
+  const [confirm, setConfirm] = useState<{ action: DecoyAction | 'restore'; canary: Canary } | null>(null)
+  const canaries = useQuery({ queryKey: ['canaries'], queryFn: () => api.get<Canary[]>('/api/security/canaries'), refetchInterval: 30_000 })
+  const audit = useQuery({ queryKey: ['canary-audit'], queryFn: () => api.get<DecoyAudit>('/api/security/canaries/audit') })
   const overview = useQuery({ queryKey: ['sec-overview'], queryFn: () => api.get<SecurityOverview>('/api/security/overview') })
-  const deploy = useMutation({ mutationFn: () => api.post<number>('/api/security/canaries/deploy'), onSuccess: n => { notify(t('sec.deployed', { n })); void qc.invalidateQueries({ queryKey: ['canaries'] }) }, onError: e => notify(e.message, 'error') })
-  const remove = useMutation({ mutationFn: () => api.post('/api/security/canaries/remove'), onSuccess: () => void qc.invalidateQueries({ queryKey: ['canaries'] }) })
+  const refresh = () => { void qc.invalidateQueries({ queryKey: ['canaries'] }); void qc.invalidateQueries({ queryKey: ['canary-access'] }); void qc.invalidateQueries({ queryKey: ['sec-overview'] }) }
+  const deploy = useMutation({ mutationFn: () => api.post<number>('/api/security/canaries/deploy'), onSuccess: n => { notify(t('sec.deployed', { n })); refresh(); void audit.refetch() }, onError: e => notify(e.message, 'error') })
+  const remove = useMutation({ mutationFn: () => api.post('/api/security/canaries/remove'), onSuccess: refresh })
+  const turnOn = useMutation({ mutationFn: () => api.post('/api/security/canaries/audit'), onSuccess: () => { notify(t('sec.decoy.auditOn')); void audit.refetch() }, onError: e => notify(e.message, 'error') })
+  const act = useMutation({
+    mutationFn: (c: { action: DecoyAction | 'restore'; canary: Canary }) => c.action === 'restore'
+      ? api.post('/api/security/canaries/restore', { path: c.canary.path }).then(() => ({ message: t('sec.decoy.restored') }))
+      : api.post<{ message: string }>('/api/security/canaries/respond', { action: c.action, user: c.canary.last?.user, ip: c.canary.last?.ip }),
+    onSuccess: r => { notify(r.message); setConfirm(null); refresh() },
+    onError: e => { notify(e.message, 'error'); setConfirm(null) },
+  })
   const unblock = useMutation({
     mutationFn: (user: string) => api.post('/api/security/ransomware/unblock', { user }),
     onSuccess: () => { notify(t('sec.unblocked')); void qc.invalidateQueries({ queryKey: ['sec-overview'] }) }, onError: e => notify(e.message, 'error'),
   })
+  const auditOff = audit.data && (!audit.data.status.share || !audit.data.status.fileSystem)
+  const who = (c: Canary) => c.last?.user ?? c.last?.ip ?? c.last?.process ?? ''
   return (
     <Stack spacing={2}>
       <Alert severity="info">{t('sec.ransomHelp')}</Alert>
+      {!!canaries.data?.length && auditOff && (
+        <Alert severity="warning" action={manage && <Button color="inherit" disabled={turnOn.isPending} onClick={() => turnOn.mutate()}>{t('sec.decoy.turnOn')}</Button>}>
+          {t('sec.decoy.auditOff')}{audit.data?.status.error && ` (${audit.data.status.error})`}
+        </Alert>
+      )}
+      {audit.data?.readError && <Alert severity="error">{t('sec.decoy.readError')}: {audit.data.readError}</Alert>}
       {overview.data?.ransomBlocks.map(b => (
         <Alert key={b.user} severity="error" action={manage && <Button color="inherit" onClick={() => unblock.mutate(b.user)}>{t('sec.unblockUser')}</Button>}>
-          <b style={{ direction: 'ltr' }}>{b.user}</b> — {b.reason} ({fmtDate(b.at, i18n.language)}){b.accountDisabled && ` · ${t('sec.accountDisabled')}`}
+          <b dir="ltr">{b.user}</b> — {b.reason} ({fmtDate(b.at, i18n.language)}){b.accountDisabled && ` · ${t('sec.accountDisabled')}`}
         </Alert>
       ))}
       <Card><CardContent>
@@ -295,11 +350,40 @@ function Ransomware({ manage }: { manage: boolean }) {
           </Stack>}
         </Stack>
         {canaries.isError && <QueryError error={canaries.error} />}
-        <Table size="small"><TableBody>
-          {canaries.data?.map(c => <TableRow key={c.path}><TableCell>{c.share}</TableCell><TableCell sx={{ direction: 'ltr', fontSize: 12 }}>{c.path}</TableCell></TableRow>)}
-        </TableBody></Table>
-        <Typography variant="caption" color="text.secondary">{t('sec.fsrmHint')}</Typography>
+        <TableContainer><Table size="small">
+          <TableHead><TableRow>
+            <TableCell>{t('sec.decoy.share')}</TableCell><TableCell>{t('sec.decoy.state')}</TableCell><TableCell>{t('sec.decoy.lastAccess')}</TableCell><TableCell />
+          </TableRow></TableHead>
+          <TableBody>
+            {canaries.data?.map(c => (
+              <Fragment key={c.path}>
+                <TableRow hover sx={{ cursor: 'pointer' }} onClick={() => setOpen(open === c.path ? null : c.path)}>
+                  <TableCell><b>{c.share}</b><Typography variant="caption" display="block" color="text.secondary" dir="ltr">{c.path.split('\\').pop()}</Typography></TableCell>
+                  <TableCell><Chip size="small" color={c.state === 'ok' ? 'success' : 'error'} label={t(`sec.decoy.st.${c.state ?? 'ok'}`)} /></TableCell>
+                  <TableCell>{c.last ? <AccessLine a={c.last} /> : <Typography variant="body2" color="text.secondary">{t('sec.decoy.never')}</Typography>}</TableCell>
+                  <TableCell align="right" onClick={e => e.stopPropagation()}>
+                    {manage && <Stack direction="row" spacing={0.5} justifyContent="flex-end" flexWrap="wrap" useFlexGap>
+                      {c.last && decoyActions(c.last).map(a => (
+                        <Button key={a} size="small" color={a === 'disconnect' ? 'warning' : 'error'} onClick={() => setConfirm({ action: a, canary: c })}>{t(`sec.decoy.do.${a}`)}</Button>
+                      ))}
+                      {c.state !== 'ok' && <Button size="small" variant="outlined" onClick={() => setConfirm({ action: 'restore', canary: c })}>{t('sec.decoy.restore')}</Button>}
+                    </Stack>}
+                  </TableCell>
+                </TableRow>
+                {open === c.path && <TableRow><TableCell colSpan={4} sx={{ bgcolor: 'action.hover' }}>
+                  <Typography variant="subtitle2" gutterBottom>{t('sec.decoy.history')}</Typography>
+                  <DecoyHistory path={c.path} />
+                </TableCell></TableRow>}
+              </Fragment>
+            ))}
+          </TableBody>
+        </Table></TableContainer>
+        <Typography variant="caption" color="text.secondary">{t('sec.decoy.hint')} {t('sec.fsrmHint')}</Typography>
       </CardContent></Card>
+      <ConfirmDialog open={!!confirm} danger={confirm?.action !== 'restore'} busy={act.isPending}
+        title={confirm ? (confirm.action === 'restore' ? t('sec.decoy.restore') : t(`sec.decoy.do.${confirm.action}`)) : ''}
+        text={confirm ? t(`sec.decoy.confirm.${confirm.action}`, { who: confirm.action === 'restore' ? confirm.canary.share : who(confirm.canary), ip: confirm.canary.last?.device ? `${confirm.canary.last.device} (${confirm.canary.last.ip ?? ''})` : confirm.canary.last?.ip ?? '' }) : ''}
+        onConfirm={() => confirm && act.mutate(confirm)} onClose={() => setConfirm(null)} />
     </Stack>
   )
 }
@@ -359,6 +443,8 @@ function Settings({ manage }: { manage: boolean }) {
           renderInput={p => <TextField {...p} label={t('sec.set.whitelist')} helperText={t('sec.whitelistHelp')} />} />
         <Typography fontWeight={600}>{t('sec.ransomResponse')}</Typography>
         {sw('ransomwareBlockSmb')}{sw('ransomwareDisableAccount')}{sw('respondToFileScreen')}
+        <Autocomplete multiple freeSolo options={[] as string[]} value={v.trustedPrograms ?? []} disabled={!manage} onChange={(_, x) => setF({ ...v, trustedPrograms: x })}
+          renderInput={p => <TextField {...p} label={t('sec.set.trustedPrograms')} helperText={t('sec.trustedProgramsHelp')} />} />
         <Autocomplete multiple freeSolo options={[] as string[]} value={v.integrityPaths} disabled={!manage} onChange={(_, x) => setF({ ...v, integrityPaths: x })}
           renderInput={p => <TextField {...p} label={t('sec.set.integrityPaths')} />} />
         {manage && <Box><Button variant="contained" disabled={!f || save.isPending} onClick={() => save.mutate()}>{t('common.save')}</Button></Box>}

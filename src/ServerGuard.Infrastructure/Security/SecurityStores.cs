@@ -22,6 +22,8 @@ public sealed class SecuritySettingsStore
         {
             Whitelist = s.Whitelist.Select(w => w.Trim()).Where(w => w.Length > 0).Distinct().ToList(),
             IntegrityPaths = s.IntegrityPaths.Select(p => p.Trim()).Where(p => p.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
+            TrustedPrograms = (s.TrustedPrograms ?? []).Where(p => !string.IsNullOrWhiteSpace(p)).Select(DecoyClassifier.ProgramName)
+                .Where(p => p.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
         };
         JsonFile.Save(_file, clean);
         _cache = clean;
@@ -30,6 +32,36 @@ public sealed class SecuritySettingsStore
 }
 
 /// <summary>Recent detections (newest first, 2000 kept).</summary>
+/// <summary>Recent accesses to the decoy files (newest first, 200 kept).</summary>
+public sealed class DecoyAccessLog
+{
+    public const int Keep = 200;
+    private readonly string _file;
+    private readonly Lock _gate = new();
+    private List<DecoyAccess>? _items;
+
+    public DecoyAccessLog() : this(JsonFile.PathOf("security", "canary-access.json")) { }
+
+    public DecoyAccessLog(string file) => _file = file;
+
+    private List<DecoyAccess> Items => _items ??= JsonFile.Load<List<DecoyAccess>>(_file) ?? [];
+
+    public void Add(IEnumerable<DecoyAccess> accesses)
+    {
+        lock (_gate)
+        {
+            Items.InsertRange(0, accesses.OrderByDescending(a => a.At));
+            if (Items.Count > Keep) Items.RemoveRange(Keep, Items.Count - Keep);
+            JsonFile.Save(_file, Items);
+        }
+    }
+
+    public IReadOnlyList<DecoyAccess> List(string? path = null, int take = 20)
+    {
+        lock (_gate) return Items.Where(a => path is null || a.Path.Equals(path, StringComparison.OrdinalIgnoreCase)).Take(take).ToList();
+    }
+}
+
 public sealed class DetectionStore
 {
     private readonly string _file = JsonFile.PathOf("security", "detections.json");

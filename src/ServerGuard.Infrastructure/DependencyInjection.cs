@@ -66,6 +66,7 @@ public static class DependencyInjection
                 OperatingSystem.IsWindows() ? sp.GetRequiredService<Files.HomeFolderService>() : throw new PlatformNotSupportedException());
             services.AddSingleton<Security.EventCollector>();
             services.AddSingleton<Security.CanaryService>();
+            services.AddSingleton<Security.DecoyAccessLog>();
         }
 
         return services;

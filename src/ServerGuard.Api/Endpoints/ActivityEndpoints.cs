@@ -86,6 +86,8 @@ public static class ActivityEndpoints
         switch (source)
         {
             case "shares":
+                if (!on && sp.GetRequiredService<ServerGuard.Infrastructure.Security.CanaryService>().List().Count > 0)
+                    throw new ArgumentException("The ransomware decoy files need share auditing to show who opened them. Remove the decoys first (Security > Ransomware).");
                 return on ? await c.EnableShareAuditAsync(ct) : await c.DisableShareAuditAsync(ct);
             case "dns":
                 var r = on ? await c.EnableDnsLoggingAsync(ct) : await c.DisableDnsLoggingAsync(ct);
