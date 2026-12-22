@@ -76,8 +76,19 @@ public static class MonitoringEndpoints
         var agents = api.MapGroup("/agents");
         agents.MapGet("/", (AgentRegistry reg) => Results.Ok(reg.List())).RequireAuthorization(Policies.ViewDashboard);
         agents.MapGet("/{id:guid}", (Guid id, AgentRegistry reg) => reg.Get(id) is { } a
-            ? Results.Ok(new { summary = reg.Summarize(a), report = a.Last, software = a.Software, a.SoftwareUpdatedUtc, history = reg.History(id), commands = reg.Commands(a), a.EnrolledUtc })
+            ? Results.Ok(new { summary = reg.Summarize(a), report = a.Last, software = a.Software, a.SoftwareUpdatedUtc, history = reg.History(id), commands = reg.Commands(a), a.EnrolledUtc,
+                actions = reg.Actions(a) })
             : Results.NotFound()).RequireAuthorization(Policies.ViewDashboard);
+        // What agents may do on their own about slow computers.
+        agents.MapGet("/performance-settings", (AgentRegistry reg) => Results.Ok(reg.Performance())).RequireAuthorization(Policies.ViewDashboard);
+        agents.MapPut("/performance-settings", async (PerformancePolicy req, HttpContext ctx, AgentRegistry reg, IAuditLog audit) =>
+        {
+            var saved = reg.SavePerformance(req);
+            await audit.AppendAsync(new AuditEvent(ctx.User.UserName(), "agent.performance.settings", null,
+                $"lower={saved.LowerPriority} cpu={saved.CpuPercent}% {saved.Minutes}min mem={saved.MemoryPercent}% clean={saved.CleanTemp} free<{saved.FreePercent}% age={saved.TempAgeDays}d nevertouch={saved.NeverTouch?.Count ?? 0}",
+                true, AuthEndpoints.Ip(ctx)));
+            return Results.Ok(saved);
+        }).RequireAuthorization(Policies.ManageDirectory);
         agents.MapPost("/{id:guid}/commands", async (Guid id, CommandRequest req, HttpContext ctx, AgentRegistry reg, IAuditLog audit) =>
         {
             var user = ctx.User.UserName();

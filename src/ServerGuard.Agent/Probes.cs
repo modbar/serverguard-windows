@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Runtime.Versioning;
 using System.Text;
 using System.Text.Json;
+using ServerGuard.Agent.Performance;
 using ServerGuard.Core.Agents;
 
 namespace ServerGuard.Agent;
@@ -14,15 +15,24 @@ public static class Probes
     private const string StatusScript = """
         $ErrorActionPreference = 'SilentlyContinue'
         $s = Get-MpComputerStatus
-        $threats = @(Get-MpThreatDetection | Where-Object { -not $_.ActionSuccess }).Count
+        $det = @(Get-MpThreatDetection | Where-Object { -not $_.ActionSuccess })
+        $threats = $det.Count
+        $known = @{}; Get-MpThreat | ForEach-Object { $known[[string]$_.ThreatID] = $_ }
+        $list = @($det | Sort-Object InitialDetectionTime -Descending | Group-Object ThreatID | Select-Object -First 10 | ForEach-Object {
+          $d = $_.Group[0]; $t = $known[[string]$d.ThreatID]
+          [pscustomobject]@{
+            name = if ($t) { "$($t.ThreatName)" } else { "ThreatID $($d.ThreatID)" }; sev = if ($t) { [int]$t.SeverityID } else { 0 }
+            at = if ($d.InitialDetectionTime) { $d.InitialDetectionTime.ToUniversalTime().ToString('o') } else { $null }
+            res = "$(@($d.Resources)[0])"
+          } })
         $hf = Get-HotFix | Where-Object InstalledOn | Sort-Object InstalledOn -Descending | Select-Object -First 1
         [pscustomobject]@{
           av = [bool]$s.AntivirusEnabled; rt = [bool]$s.RealTimeProtectionEnabled; age = [int]$s.AntivirusSignatureAge
-          ver = "$($s.AntivirusSignatureVersion)"; tamper = [bool]$s.IsTamperProtected; threats = $threats
+          ver = "$($s.AntivirusSignatureVersion)"; tamper = [bool]$s.IsTamperProtected; threats = $threats; list = $list
           quick = if ($s.QuickScanEndTime) { $s.QuickScanEndTime.ToUniversalTime().ToString('o') } else { $null }
           hotfix = if ($hf) { $hf.InstalledOn.ToUniversalTime().ToString('o') } else { $null }
           hasDefender = [bool]$s
-        } | ConvertTo-Json -Compress
+        } | ConvertTo-Json -Compress -Depth 4
         """;
 
     public static async Task<(DefenderStatus? Defender, DateTimeOffset? LastUpdate)> StatusAsync(CancellationToken ct)
@@ -38,7 +48,8 @@ public static class Probes
             DateTimeOffset? Date(string p) => r.TryGetProperty(p, out var v) && v.ValueKind == JsonValueKind.String && DateTimeOffset.TryParse(v.GetString(), out var d) ? d : null;
             DefenderStatus? defender = r.GetProperty("hasDefender").GetBoolean()
                 ? new DefenderStatus(r.GetProperty("av").GetBoolean(), r.GetProperty("rt").GetBoolean(), r.GetProperty("age").GetInt32(),
-                    r.GetProperty("ver").GetString(), Date("quick"), r.GetProperty("threats").GetInt32(), r.GetProperty("tamper").GetBoolean())
+                    r.GetProperty("ver").GetString(), Date("quick"), r.GetProperty("threats").GetInt32(), r.GetProperty("tamper").GetBoolean(),
+                    ParseThreats(r))
                 : null;
             return (defender, Date("hotfix"));
         }
@@ -49,7 +60,35 @@ public static class Probes
         }
     }
 
-    public static async Task<CommandResult> ExecuteAsync(AgentCommand cmd, CancellationToken ct)
+    /// <summary>The active threats in the status probe's "list" (up to 10); null when the probe sent none (older script).</summary>
+    public static IReadOnlyList<ActiveThreat>? ParseThreats(JsonElement status)
+    {
+        if (!status.TryGetProperty("list", out var list)) return null;
+        var items = list.ValueKind switch
+        {
+            JsonValueKind.Array => list.EnumerateArray().ToList(),
+            JsonValueKind.Object => [list],
+            _ => [],
+        };
+        static string? Text(JsonElement e, string p, int max) =>
+            e.TryGetProperty(p, out var v) && v.ValueKind == JsonValueKind.String && v.GetString()?.Trim() is { Length: > 0 } t ? t[..Math.Min(max, t.Length)] : null;
+        var result = new List<ActiveThreat>();
+        foreach (var e in items.Where(e => e.ValueKind == JsonValueKind.Object).Take(10))
+        {
+            if (Text(e, "name", 200) is not { } name) continue;
+            var sev = e.TryGetProperty("sev", out var s) && s.TryGetInt32(out var n) ? n switch
+            {
+                1 => "Low", 2 => "Moderate", 4 => "High", 5 => "Severe", _ => null,
+            } : null;
+            DateTimeOffset? at = Text(e, "at", 40) is { } a && DateTimeOffset.TryParse(a, System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.AssumeUniversal, out var d) ? d : null;
+            result.Add(new ActiveThreat(name, sev, at, Text(e, "res", 300)));
+        }
+        return result;
+    }
+
+    /// <param name="policy">The server's performance policy (its never-touch list and temp age), when it sent one.</param>
+    public static async Task<CommandResult> ExecuteAsync(AgentCommand cmd, CancellationToken ct, PerformancePolicy? policy = null)
     {
         (bool Ok, string Output) r = cmd.Type switch
         {
@@ -62,6 +101,12 @@ public static class Probes
             AgentCommandTypes.GpUpdate => await RunAsync("gpupdate.exe", ["/force"], TimeSpan.FromMinutes(5), ct),
             AgentCommandTypes.Inventory => (true, "Inventory will be sent with the next report."),
             AgentCommandTypes.TimeResync => await TimeResyncAsync(ct),
+            AgentCommandTypes.CloseProgram => await Repairs.CloseProgramAsync(cmd.Argument, policy, ct),
+            AgentCommandTypes.RepairSystem => await Repairs.SystemAsync(ct),
+            AgentCommandTypes.RepairWindowsUpdate => await Repairs.WindowsUpdateAsync(ct),
+            AgentCommandTypes.CleanDisk => Repairs.CleanDisk(policy),
+            AgentCommandTypes.RepairPrinter => await Repairs.PrinterAsync(ct),
+            AgentCommandTypes.RepairNetwork => await Repairs.NetworkAsync(ct),
             _ => (false, $"Unknown command '{cmd.Type}'."),
         };
         var output = r.Output.Length > 2000 ? r.Output[..2000] : r.Output;
@@ -92,7 +137,7 @@ public static class Probes
         return t.Length == 0 ? "Message from IT" : t[..Math.Min(250, t.Length)];
     }
 
-    private static string Encode(string script) => Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
+    internal static string Encode(string script) => Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
 
     private static (bool, string) Detached(string exe, string[] args)
     {

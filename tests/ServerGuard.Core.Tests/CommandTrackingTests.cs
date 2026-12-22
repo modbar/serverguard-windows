@@ -111,4 +111,60 @@ public class CommandTrackingTests : IDisposable
         Assert.Equal(CommandStatus.Received, CommandStatus.Of(log, _clock.Now.AddMinutes(1)));
         Assert.Equal(CommandStatus.NoReply, CommandStatus.Of(log, _clock.Now.AddHours(1)));
     }
+
+    [Fact]
+    public void The_system_repair_gets_three_hours_before_no_reply()
+    {
+        var (reg, agent, id) = Setup();
+        reg.Queue(id, AgentCommandTypes.RepairSystem, null, "admin");
+        reg.Queue(id, AgentCommandTypes.RepairPrinter, null, "admin");
+        reg.Accept(agent, Report, null);
+        _clock.Now = _clock.Now.AddHours(1);
+        var list = reg.Commands(agent);
+        Assert.Equal(CommandStatus.Received, list.Single(c => c.Type == AgentCommandTypes.RepairSystem).Status);
+        Assert.Equal(CommandStatus.NoReply, list.Single(c => c.Type == AgentCommandTypes.RepairPrinter).Status);
+        _clock.Now = _clock.Now.AddHours(2.1);
+        Assert.Equal(CommandStatus.NoReply, reg.Commands(agent).Single(c => c.Type == AgentCommandTypes.RepairSystem).Status);
+    }
+
+    [Fact]
+    public void Close_program_needs_a_valid_program()
+    {
+        var (reg, _, id) = Setup();
+        Assert.Throws<ArgumentException>(() => reg.Queue(id, AgentCommandTypes.CloseProgram, null, "admin"));
+        Assert.Throws<ArgumentException>(() => reg.Queue(id, AgentCommandTypes.CloseProgram, "12:a;b", "admin"));
+        Assert.Equal("4321:chrome", reg.Queue(id, AgentCommandTypes.CloseProgram, "4321:chrome", "admin").Argument);
+    }
+
+    [Fact]
+    public void The_performance_policy_is_saved_normalized_and_sent_to_agents()
+    {
+        var (reg, agent, _) = Setup();
+        Assert.Equal(new PerformancePolicy().CpuPercent, reg.Accept(agent, Report, null).Performance!.CpuPercent);
+
+        reg.SavePerformance(new PerformancePolicy(LowerPriority: false, CpuPercent: 5, Minutes: 15, NeverTouch: ["erp.exe", " ", "ERP", "cad"]));
+        var again = new AgentRegistry(new SecretBox(new FakeMachineProtector()), _clock, NullLogger<AgentRegistry>.Instance);
+        var p = again.Performance();
+        Assert.False(p.LowerPriority);
+        Assert.Equal(20, p.CpuPercent);           // kept in range
+        Assert.Equal(15, p.Minutes);
+        Assert.Equal(["erp", "cad"], p.NeverTouch);
+        Assert.False(reg.Accept(agent, Report, null).Performance!.LowerPriority);
+    }
+
+    [Fact]
+    public void Automatic_actions_are_kept_newest_first_up_to_fifty()
+    {
+        var (reg, agent, id) = Setup();
+        for (var i = 0; i < 6; i++)
+            reg.Accept(agent, Report with
+            {
+                PerformanceActions = [.. Enumerable.Range(0, 10).Select(j => new PerformanceAction(_clock.Now.AddMinutes(i * 10 + j), "lower-priority", $"app{i * 10 + j}", "x"))],
+            }, null);
+        var actions = reg.Actions(reg.Get(id)!);
+        Assert.Equal(50, actions.Count);
+        Assert.Equal("app59", actions[0].Target);
+        Assert.Equal("app10", actions[^1].Target);
+        Assert.Null(reg.Get(id)!.Last!.PerformanceActions);   // not kept twice
+    }
 }

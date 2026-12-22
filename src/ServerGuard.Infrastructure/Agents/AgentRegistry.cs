@@ -22,9 +22,14 @@ public static class CommandStatus
     /// <summary>The longest command (Defender signature update) may take 15 minutes.</summary>
     public static readonly TimeSpan ReplyWindow = TimeSpan.FromMinutes(20);
 
+    /// <summary>The system file repair (DISM + sfc) runs in the background for up to 2.5 hours.</summary>
+    public static readonly TimeSpan LongReplyWindow = TimeSpan.FromHours(3);
+
+    public static TimeSpan WindowFor(string type) => type == AgentCommandTypes.RepairSystem ? LongReplyWindow : ReplyWindow;
+
     public static string Of(CommandLog log, DateTimeOffset now) => log.Result is { } r
         ? r.Success ? Done : Failed
-        : now - (log.DeliveredUtc ?? log.Command.CreatedUtc) > ReplyWindow ? NoReply : Received;
+        : now - (log.DeliveredUtc ?? log.Command.CreatedUtc) > WindowFor(log.Command.Type) ? NoReply : Received;
 }
 
 /// <summary>One command as the web shows it, newest first.</summary>
@@ -48,6 +53,8 @@ public sealed class AgentRecord
     public DateTimeOffset? HardwareUpdatedUtc { get; set; }
     public List<AgentCommand> Pending { get; set; } = [];
     public List<CommandLog> History { get; set; } = [];
+    /// <summary>What the agent did on its own (lowered a program, cleaned temp files), oldest first, last 50.</summary>
+    public List<PerformanceAction> Actions { get; set; } = [];
 }
 
 public sealed record MetricPoint(DateTimeOffset At, double Cpu, double MemoryPercent);
@@ -76,6 +83,8 @@ public sealed class AgentRegistry(SecretBox secrets, TimeProvider clock, ILogger
 
     private readonly string _file = JsonFile.PathOf("agents", "agents.json");
     private readonly string _settingsFile = JsonFile.PathOf("agents", "enrollment.json");
+    private readonly string _performanceFile = JsonFile.PathOf("agents", "performance.json");
+    private PerformancePolicy? _performance;
     private readonly ConcurrentDictionary<Guid, AgentRecord> _agents = new(
         (JsonFile.Load<List<AgentRecord>>(JsonFile.PathOf("agents", "agents.json")) ?? []).ToDictionary(a => a.Id));
     private readonly ConcurrentDictionary<Guid, Queue<MetricPoint>> _history = new();
@@ -160,7 +169,13 @@ public sealed class AgentRegistry(SecretBox secrets, TimeProvider clock, ILogger
                 agent.Hardware = hw;
                 agent.HardwareUpdatedUtc = now;
             }
-            agent.Last = report with { Software = null, Hardware = null, Results = [], Activity = null };
+            agent.Last = report with { Software = null, Hardware = null, Results = [], Activity = null, PerformanceActions = null };
+            if (report.PerformanceActions is { Count: > 0 } done)
+            {
+                agent.Actions.AddRange(done.TakeLast(50));
+                if (agent.Actions.Count > 50) agent.Actions.RemoveRange(0, agent.Actions.Count - 50);
+                _dirty = true;
+            }
             Record(agent, report.Results);
             var commands = agent.Pending.ToList();
             agent.Pending.Clear();
@@ -177,7 +192,7 @@ public sealed class AgentRegistry(SecretBox secrets, TimeProvider clock, ILogger
             _dirty = true;
             if (commands.Count > 0) Flush();
             var (failover, moveTo) = Routing;
-            return new ReportResponse(commands, IntervalSeconds, Failover: failover, MoveTo: moveTo, TimeZoneId: TimeZoneId);
+            return new ReportResponse(commands, IntervalSeconds, Failover: failover, MoveTo: moveTo, TimeZoneId: TimeZoneId, Performance: Performance());
         }
     }
 
@@ -224,11 +239,38 @@ public sealed class AgentRegistry(SecretBox secrets, TimeProvider clock, ILogger
     public AgentCommand Queue(Guid id, string type, string? argument, string actor)
     {
         if (!AgentCommandTypes.All.Contains(type)) throw new ArgumentException($"Unknown command '{type}'.");
+        if (type == AgentCommandTypes.CloseProgram && !CloseProgramArgument.TryParse(argument, out _, out _))
+            throw new ArgumentException("Choose the program to close.");
         if (!_agents.TryGetValue(id, out var agent)) throw new KeyNotFoundException("Agent not found.");
         var cmd = new AgentCommand(Guid.NewGuid(), type, argument?.Trim() is { Length: > 0 } a ? a[..Math.Min(250, a.Length)] : null, clock.GetUtcNow(), actor);
         lock (agent) agent.Pending.Add(cmd);
         Flush();
         return cmd;
+    }
+
+    /// <summary>The automatic actions of one agent, newest first.</summary>
+    public IReadOnlyList<PerformanceAction> Actions(AgentRecord a)
+    {
+        lock (a) return [.. a.Actions.AsEnumerable().Reverse()];
+    }
+
+    // ---------------- performance policy ----------------
+
+    /// <summary>What agents may do on their own about slow computers (defaults until an admin saves it).</summary>
+    public PerformancePolicy Performance()
+    {
+        lock (_gate) return _performance ??= (JsonFile.Load<PerformancePolicy>(_performanceFile) ?? new PerformancePolicy()).Normalized();
+    }
+
+    public PerformancePolicy SavePerformance(PerformancePolicy policy)
+    {
+        var p = policy.Normalized();
+        lock (_gate)
+        {
+            JsonFile.Save(_performanceFile, p);
+            _performance = p;
+        }
+        return p;
     }
 
     public bool Remove(Guid id)

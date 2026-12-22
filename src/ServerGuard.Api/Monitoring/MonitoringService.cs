@@ -116,9 +116,10 @@ public sealed class MonitoringService(
                 if (d.ActiveThreats > 0)
                 {
                     active.Add($"defender-threat:{a.Id}");
-                    alerts.Raise($"defender-threat:{a.Id}", Severity.Critical, "security", $"{a.MachineName}: {d.ActiveThreats} active threat(s) detected", null, a.MachineName);
+                    alerts.Raise($"defender-threat:{a.Id}", Severity.Critical, "security", $"{a.MachineName}: {d.ActiveThreats} active threat(s) detected", d.DescribeThreats(), a.MachineName);
                 }
             }
+            if (a.Online) Performance(a.Id, a.MachineName, r, now, active);
         }
 
         // ---- backups
@@ -153,8 +154,32 @@ public sealed class MonitoringService(
             alerts.Raise("ad:locked", Severity.Info, "directory", $"{ad.Locked} locked user account(s)", "Unlock them from Users & Groups.", "ad");
         }
 
-        foreach (var prefix in new[] { "disk:", "cpu:", "offline:", "defender-", "backup-", "ad:locked" })
+        foreach (var prefix in new[] { "disk:", "cpu:", "offline:", "defender-", "perf-", "backup-", "ad:locked" })
             alerts.ResolveOthers(prefix, active);
+    }
+
+    /// <summary>A program the agent found keeping the CPU busy, or memory that stays nearly full.</summary>
+    private void Performance(Guid id, string machine, AgentReport r, DateTimeOffset now, HashSet<string> active)
+    {
+        var policy = agents.Performance();
+        if (r.Heavy is { Count: > 0 } heavy)
+        {
+            var key = $"perf-cpu:{id}";
+            active.Add(key);
+            var top = heavy.MaxBy(h => h.CpuPercent)!;
+            var detail = string.Join(", ", heavy.Select(h =>
+                $"{h.Name} {h.CpuPercent:0}% for {(int)(now - h.Since).TotalMinutes} min{(h.Lowered ? " (priority lowered)" : "")}"));
+            alerts.Raise(key, Severity.Warning, "devices", $"{machine}: {top.Name} keeps the CPU at {top.CpuPercent:0}%", detail, machine);
+        }
+        if (r.MemoryHighSince is { } since)
+        {
+            var key = $"perf-mem:{id}";
+            active.Add(key);
+            var used = r.MemoryTotalBytes > 0 ? $"{100.0 * r.MemoryUsedBytes / r.MemoryTotalBytes:0}% used" : "nearly full";
+            var detail = string.Join(", ", r.TopProcesses.Take(3).Select(p => $"{p.Name} {p.MemoryBytes / (1024.0 * 1024 * 1024):0.0} GB"));
+            alerts.Raise(key, Severity.Warning, "devices",
+                $"{machine}: memory {used} for {(int)(now - since).TotalMinutes} min (limit {policy.MemoryPercent}%)", detail, machine);
+        }
     }
 
     private async Task RefreshAdAsync(CancellationToken ct)

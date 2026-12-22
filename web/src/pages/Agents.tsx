@@ -3,20 +3,22 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
 import {
-  Alert, Box, Button, Card, CardContent, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Grid,
-  InputAdornment, LinearProgress, MenuItem, Stack, Tab, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, Tabs,
+  Alert, Box, Button, Card, CardContent, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Divider, FormControlLabel, Grid,
+  InputAdornment, LinearProgress, MenuItem, Stack, Switch, Tab, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, Tabs,
   TextField, Tooltip, Typography,
 } from '@mui/material'
 import SearchIcon from '@mui/icons-material/Search'
 import KeyIcon from '@mui/icons-material/VpnKey'
 import DeleteIcon from '@mui/icons-material/DeleteOutline'
 import CircleIcon from '@mui/icons-material/Circle'
+import TuneIcon from '@mui/icons-material/Tune'
 import { Area, AreaChart, ResponsiveContainer, Tooltip as ChartTooltip, XAxis, YAxis } from 'recharts'
 import type { Me } from '../api'
-import { api, formatBytes, type AgentDetail, type AgentSummary, type CommandView, type Enrollment } from '../api'
+import { api, formatBytes, type AgentDetail, type AgentSummary, type DefenderStatus, type PerformancePolicy, type ProcessMetric, type CommandView, type Enrollment } from '../api'
 import { can } from '../perm'
 import { ConfirmDialog, CopyField, fmtDate, useNotify } from '../components/common'
 import { RemoteConnect } from './RemoteSupport'
+import { ThreatGuide } from '../components/ThreatGuide'
 
 const IN_FLIGHT = new Set(['waiting', 'received'])
 const STATUS_COLOR = { waiting: 'default', received: 'info', done: 'success', failed: 'error', 'no-reply': 'warning' } as const
@@ -39,7 +41,8 @@ export function CommandChip({ c }: { c: CommandView }) {
   )
 }
 
-const COMMANDS = ['gpupdate', 'defender-quick-scan', 'defender-full-scan', 'defender-update', 'inventory', 'time-resync', 'message', 'restart', 'shutdown'] as const
+const COMMANDS = ['gpupdate', 'defender-quick-scan', 'defender-full-scan', 'defender-update', 'inventory', 'time-resync',
+  'clean-disk', 'repair-printer', 'repair-network', 'repair-windows-update', 'repair-system', 'message', 'restart', 'shutdown'] as const
 
 export function Agents({ me }: { me: Me }) {
   const { t, i18n } = useTranslation()
@@ -50,6 +53,7 @@ export function Agents({ me }: { me: Me }) {
   const [search, setSearch] = useState('')
   const [open, setOpen] = useState<string | null>(null)
   const [enroll, setEnroll] = useState(false)
+  const [perfSettings, setPerfSettings] = useState(false)
   const admin = can(me.roles, 'manageDomain')
 
   const rows = useMemo(() => {
@@ -65,6 +69,7 @@ export function Agents({ me }: { me: Me }) {
           slotProps={{ input: { startAdornment: <InputAdornment position="start"><SearchIcon /></InputAdornment> } }} />
         {agents.data && <Chip label={`${agents.data.filter(a => a.online).length} / ${agents.data.length} ${t('dash.online')}`} />}
         <Box sx={{ flexGrow: 1 }} />
+        {can(me.roles, 'manageDirectory') && <Button startIcon={<TuneIcon />} onClick={() => setPerfSettings(true)}>{t('agents.perf.settings')}</Button>}
         {admin && <Button variant="contained" startIcon={<KeyIcon />} onClick={() => setEnroll(true)}>{t('agents.addDevices')}</Button>}
       </Stack>
       {agents.data?.length === 0 && <Alert severity="info">{t('agents.none')}</Alert>}
@@ -119,6 +124,7 @@ export function Agents({ me }: { me: Me }) {
           </Table>
         </TableContainer>
       </Card>
+      {perfSettings && <PerformanceSettingsDialog onClose={() => setPerfSettings(false)} />}
       {open && <AgentDialog id={open} manage={can(me.roles, 'manageDirectory')} activity={can(me.roles, 'viewActivity')} onClose={() => setOpen(null)} />}
       {enroll && <EnrollDialog onClose={() => setEnroll(false)} />}
     </Stack>
@@ -161,6 +167,12 @@ function AgentDialog({ id, manage, activity, onClose }: { id: string; manage: bo
     mutationFn: () => api.post(`/api/agents/${id}/commands`, { type: cmd, argument: cmd === 'message' ? message : null }),
     onSuccess: () => { setConfirm(false); notify(t('agents.queued')); void qc.invalidateQueries({ queryKey: ['agent', id] }) },
     onError: e => { setConfirm(false); notify(e.message, 'error') },
+  })
+  const [closeProg, setCloseProg] = useState<ProcessMetric | null>(null)
+  const close = useMutation({
+    mutationFn: (p: ProcessMetric) => api.post(`/api/agents/${id}/commands`, { type: 'close-program', argument: `${p.pid}:${p.name}` }),
+    onSuccess: () => { setCloseProg(null); notify(t('agents.queued')); void qc.invalidateQueries({ queryKey: ['agent', id] }) },
+    onError: e => { setCloseProg(null); notify(e.message, 'error') },
   })
   const del = useMutation({
     mutationFn: () => api.del(`/api/agents/${id}`),
@@ -208,10 +220,10 @@ function AgentDialog({ id, manage, activity, onClose }: { id: string; manage: bo
                         </Box>
                       )
                     })}
-                    <Typography variant="caption" color="text.secondary">{t('agents.topProcesses')}</Typography>
-                    {d.report?.topProcesses.map(p => <Typography key={p.pid} variant="body2" sx={{ direction: 'ltr' }}>{p.name} — {formatBytes(p.memoryBytes)}</Typography>)}
                   </Grid>
                 </Grid>
+                {s?.defender && s.defender.activeThreats > 0 && <ActiveThreats def={s.defender} />}
+                <PerformancePanel d={d} manage={manage} onClose={setCloseProg} />
               </Stack>
             )}
             {tab === 1 && (
@@ -244,6 +256,7 @@ function AgentDialog({ id, manage, activity, onClose }: { id: string; manage: bo
                     <Button variant="contained" disabled={cmd === 'message' && !message} onClick={() => setConfirm(true)}>{t('agents.send')}</Button>
                   </Stack>
                 )}
+                {manage && i18n.exists(`agents.cmdHelp.${cmd}`) && <Alert severity="info">{t(`agents.cmdHelp.${cmd}`)}</Alert>}
                 <Typography variant="caption" color="text.secondary">{t('agents.commandsHelp')}</Typography>
                 {manage && <RemoteConnect agentId={id} computer={d.summary.machineName} />}
                 <Table size="small">
@@ -271,9 +284,135 @@ function AgentDialog({ id, manage, activity, onClose }: { id: string; manage: bo
       </DialogActions>
       <ConfirmDialog open={confirm} danger={cmd === 'restart' || cmd === 'shutdown'} busy={send.isPending} title={t(`agents.cmd.${cmd}`)}
         text={t('agents.confirmCmd', { cmd: t(`agents.cmd.${cmd}`), pc: s?.machineName })} onConfirm={() => send.mutate()} onClose={() => setConfirm(false)} />
+      <ConfirmDialog open={!!closeProg} danger busy={close.isPending} title={t('agents.perf.closeTitle', { name: closeProg?.name })}
+        text={t('agents.perf.closeConfirm', { name: closeProg?.name, pc: s?.machineName })} onConfirm={() => closeProg && close.mutate(closeProg)} onClose={() => setCloseProg(null)} />
       <ConfirmDialog open={remove} danger busy={del.isPending} title={t('agents.remove')} text={t('agents.removeConfirm', { pc: s?.machineName })}
         onConfirm={() => del.mutate()} onClose={() => setRemove(false)} />
     </Dialog>
+  )
+}
+
+/** Heaviest programs by CPU and memory (with Close), heavy-program and memory warnings, and what the agent did on its own. */
+function PerformancePanel({ d, manage, onClose }: { d: AgentDetail; manage: boolean; onClose: (p: ProcessMetric) => void }) {
+  const { t, i18n } = useTranslation()
+  const r = d.report
+  if (!r) return null
+  const time = (v: string) => new Date(v).toLocaleTimeString(i18n.language, { hour: '2-digit', minute: '2-digit' })
+  const list = (title: string, items: ProcessMetric[]) => (
+    <Box>
+      <Typography variant="caption" color="text.secondary">{title}</Typography>
+      <Table size="small">
+        <TableBody>
+          {items.map(p => (
+            <TableRow key={p.pid}>
+              <TableCell sx={{ direction: 'ltr', textAlign: 'start', px: 0.5 }}>{p.name}</TableCell>
+              <TableCell sx={{ px: 0.5, whiteSpace: 'nowrap' }}>{p.cpuPercent !== undefined && r.topCpu ? `${p.cpuPercent.toFixed(0)}%` : ''}</TableCell>
+              <TableCell sx={{ px: 0.5, whiteSpace: 'nowrap' }}>{formatBytes(p.memoryBytes)}</TableCell>
+              {manage && r.topCpu && <TableCell sx={{ px: 0.5 }} align="right"><Button size="small" color="error" onClick={() => onClose(p)}>{t('agents.perf.close')}</Button></TableCell>}
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </Box>
+  )
+  return (
+    <Box>
+      <Typography variant="subtitle2" gutterBottom>{t('agents.perf.title')}</Typography>
+      <Stack spacing={1}>
+        {r.heavy?.map(h => (
+          <Alert key={h.pid} severity="warning">
+            <Box component="span" sx={{ unicodeBidi: 'plaintext' }}>{t('agents.perf.heavy', { name: h.name, cpu: h.cpuPercent.toFixed(0), time: time(h.since) })}</Box>
+            {h.lowered && <Chip size="small" color="info" variant="outlined" label={t('agents.perf.lowered')} sx={{ mx: 1 }} />}
+          </Alert>
+        ))}
+        {r.memoryHighSince && <Alert severity="warning">{t('agents.perf.memoryHigh', { time: time(r.memoryHighSince) })}</Alert>}
+        {!r.topCpu && <Alert severity="info">{t('agents.perf.oldAgent')}</Alert>}
+        <Grid container spacing={2}>
+          {r.topCpu && <Grid size={{ xs: 12, md: 6 }}>{list(t('agents.perf.topCpu'), r.topCpu)}</Grid>}
+          <Grid size={{ xs: 12, md: r.topCpu ? 6 : 12 }}>{list(t('agents.perf.topMemory'), r.topProcesses)}</Grid>
+        </Grid>
+        {!!d.actions?.length && (
+          <Box>
+            <Typography variant="caption" color="text.secondary">{t('agents.perf.actions')}</Typography>
+            {d.actions.slice(0, 10).map(a => (
+              <Typography key={`${a.time}|${a.target}`} variant="body2">
+                {fmtDate(a.time, i18n.language)} · {t(`agents.perf.kind.${a.kind}`, { defaultValue: a.kind })} · <Box component="span" dir="ltr" sx={{ unicodeBidi: 'isolate' }}>{a.target}</Box>
+                {' — '}<Typography component="span" variant="caption" color="text.secondary" dir="ltr" sx={{ unicodeBidi: 'isolate' }}>{a.detail}</Typography>
+              </Typography>
+            ))}
+          </Box>
+        )}
+      </Stack>
+    </Box>
+  )
+}
+
+/** What agents may do on their own about slow PCs. */
+function PerformanceSettingsDialog({ onClose }: { onClose: () => void }) {
+  const { t } = useTranslation()
+  const notify = useNotify()
+  const q = useQuery({ queryKey: ['performance-settings'], queryFn: () => api.get<PerformancePolicy>('/api/agents/performance-settings') })
+  const [v, setV] = useState<PerformancePolicy | null>(null)
+  const [names, setNames] = useState<string | null>(null)
+  const cur = v ?? q.data
+  const save = useMutation({
+    mutationFn: (p: PerformancePolicy) => api.put<PerformancePolicy>('/api/agents/performance-settings', p),
+    onSuccess: () => { notify(t('agents.perf.saved')); onClose() },
+    onError: e => notify(e.message, 'error'),
+  })
+  const set = (patch: Partial<PerformancePolicy>) => cur && setV({ ...cur, ...patch })
+  const num = (key: 'cpuPercent' | 'minutes' | 'memoryPercent' | 'freePercent' | 'tempAgeDays', disabled = false) => (
+    <TextField size="small" type="number" label={t(`agents.perf.${key}`)} value={cur?.[key] ?? ''} disabled={disabled}
+      onChange={e => set({ [key]: Number(e.target.value) })} sx={{ width: 190 }} />
+  )
+  return (
+    <Dialog open onClose={onClose} maxWidth="sm" fullWidth>
+      <DialogTitle>{t('agents.perf.settings')}</DialogTitle>
+      <DialogContent>
+        {!cur ? <LinearProgress /> : (
+          <Stack spacing={2} sx={{ pt: 1 }}>
+            <Typography variant="body2" color="text.secondary">{t('agents.perf.settingsHelp')}</Typography>
+            <FormControlLabel control={<Switch checked={cur.lowerPriority} onChange={e => set({ lowerPriority: e.target.checked })} />} label={t('agents.perf.lowerPriority')} />
+            <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>{num('cpuPercent', !cur.lowerPriority)}{num('minutes')}{num('memoryPercent')}</Stack>
+            <FormControlLabel control={<Switch checked={cur.cleanTemp} onChange={e => set({ cleanTemp: e.target.checked })} />} label={t('agents.perf.cleanTemp')} />
+            <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>{num('freePercent', !cur.cleanTemp)}{num('tempAgeDays')}</Stack>
+            <TextField multiline minRows={2} label={t('agents.perf.neverTouch')} helperText={t('agents.perf.neverTouchHelp')}
+              value={names ?? (cur.neverTouch ?? []).join('\n')} onChange={e => setNames(e.target.value)} slotProps={{ htmlInput: { dir: 'ltr' } }} />
+          </Stack>
+        )}
+      </DialogContent>
+      <DialogActions>
+        <Button onClick={onClose}>{t('common.cancel')}</Button>
+        <Button variant="contained" disabled={!cur || save.isPending}
+          onClick={() => cur && save.mutate({ ...cur, neverTouch: names === null ? cur.neverTouch : names.split(/[\n,]/).map(x => x.trim()).filter(Boolean) })}>
+          {t('common.save')}
+        </Button>
+      </DialogActions>
+    </Dialog>
+  )
+}
+
+/** The threats Defender found on the device and has not removed, each with its kind and what to do. */
+function ActiveThreats({ def }: { def: DefenderStatus }) {
+  const { t, i18n } = useTranslation()
+  return (
+    <Box>
+      <Typography variant="subtitle2" color="error.main" gutterBottom>{t('agents.activeThreats', { n: def.activeThreats })}</Typography>
+      {!def.threats?.length ? <Alert severity="warning">{t('agents.threatsOldAgent')}</Alert> : (
+        <Stack spacing={1.5} divider={<Divider flexItem />}>
+          {def.threats.map(x => (
+            <Box key={`${x.name}|${x.resource ?? ''}`}>
+              <Typography variant="body2" fontWeight={600} sx={{ direction: 'ltr', textAlign: 'start', wordBreak: 'break-all' }}>{x.name}</Typography>
+              <Typography variant="caption" color="text.secondary" component="div">
+                {[x.severity && t('agents.threatSeverity', { s: t(`agents.sev.${x.severity}`, { defaultValue: x.severity }) }), x.detected && fmtDate(x.detected, i18n.language)].filter(Boolean).join(' · ')}
+              </Typography>
+              {x.resource && <Typography variant="caption" color="text.secondary" component="div" sx={{ direction: 'ltr', textAlign: 'start', wordBreak: 'break-all' }}>{x.resource}</Typography>}
+              <Box sx={{ mt: 0.5 }}><ThreatGuide group="defender" type={x.category} active /></Box>
+            </Box>
+          ))}
+        </Stack>
+      )}
+    </Box>
   )
 }
 

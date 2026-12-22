@@ -367,7 +367,10 @@ export interface MetricPoint { at: string; cpu: number; memoryPercent: number }
 export interface DefenderStatus {
   antivirusEnabled: boolean; realTimeProtection: boolean; signatureAgeDays: number; signatureVersion?: string
   lastQuickScan?: string; activeThreats: number; tamperProtected: boolean
+  /** Up to 10 active threats by name (null from agents before 1.19, which send only the count). */
+  threats?: ActiveThreat[] | null
 }
+export interface ActiveThreat { name: string; severity?: string; detected?: string; resource?: string; category: string }
 export interface AgentSummary {
   id: string; machineName: string; domain?: string; online: boolean; lastSeenUtc?: string; lastIp?: string; os?: string; agentVersion?: string
   cpuPercent?: number; memoryPercent?: number; worstDiskPercent?: number; loggedOnUsers: string[]; defender?: DefenderStatus
@@ -380,11 +383,24 @@ export interface CommandView {
 }
 export interface AgentDetail {
   summary: AgentSummary
-  report?: { disks: { name: string; totalBytes: number; freeBytes: number }[]; ipAddresses: string[]; topProcesses: { name: string; pid: number; memoryBytes: number }[]; bootTimeUtc: string; memoryTotalBytes: number }
+  report?: {
+    disks: { name: string; totalBytes: number; freeBytes: number }[]; ipAddresses: string[]; topProcesses: ProcessMetric[]; bootTimeUtc: string; memoryTotalBytes: number
+    /** Agent 1.19+: programs by CPU, heavy programs, and since when memory stays above the limit. */
+    topCpu?: ProcessMetric[] | null; heavy?: HeavyProcess[] | null; memoryHighSince?: string | null
+  }
   software: { name: string; version?: string; publisher?: string }[]
   softwareUpdatedUtc?: string
   history: MetricPoint[]
   commands: CommandView[]
+  /** What the agent did on its own, newest first. */
+  actions?: PerformanceAction[]
+}
+export interface ProcessMetric { name: string; pid: number; memoryBytes: number; cpuPercent?: number }
+export interface HeavyProcess { pid: number; name: string; cpuPercent: number; since: string; lowered: boolean }
+export interface PerformanceAction { time: string; kind: string; target: string; detail: string }
+export interface PerformancePolicy {
+  lowerPriority: boolean; cpuPercent: number; minutes: number; memoryPercent: number
+  cleanTemp: boolean; freePercent: number; tempAgeDays: number; neverTouch?: string[] | null
 }
 export interface Enrollment { key: string; server: string; thumbprint?: string; command: string; download: string }
 export interface DashboardData {

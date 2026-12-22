@@ -1,7 +1,9 @@
+using System.Collections.Concurrent;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text;
 using ServerGuard.Agent.Activity;
+using ServerGuard.Agent.Performance;
 using ServerGuard.Agent.WebPolicy;
 using ServerGuard.Agent.Software;
 using ServerGuard.Agent.Updates;
@@ -22,7 +24,10 @@ public sealed class AgentWorker : Microsoft.Extensions.Hosting.BackgroundService
     private readonly AppControl.AppControlManager _appControl = new();
     private readonly CredentialProtection.CredentialProtectionManager _credProtect = new();
     private readonly Telemetry.SysmonManager _sysmon = new();
+    private readonly PerformanceManager _perf = new();
     private readonly List<CommandResult> _pendingResults = [];
+    /// <summary>Results of commands that finished in the background (system repair) and could not be sent at once.</summary>
+    private readonly ConcurrentQueue<CommandResult> _late = new();
     private DefenderStatus? _defender;
     private DateTimeOffset? _lastUpdate;
     private string? _timeSource;
@@ -102,6 +107,8 @@ public sealed class AgentWorker : Microsoft.Extensions.Hosting.BackgroundService
         _pendingResults.Clear();
         _activity.Acknowledge();
         _activity.Apply(response.Activity);
+        _perf.Acknowledge();
+        _perf.Policy = response.Performance?.Normalized();
         if (response.Failover is { } list && !AgentFailover.Same(list, config.FailoverServers))
         {
             config.FailoverServers = [.. list];
@@ -120,11 +127,29 @@ public sealed class AgentWorker : Microsoft.Extensions.Hosting.BackgroundService
         {
             AgentLog.Write($"Command {cmd.Type} from {cmd.CreatedBy}");
             if (cmd.Type == AgentCommandTypes.Inventory) _forceInventory = true;
-            var result = await Probes.ExecuteAsync(cmd, stoppingToken);
+            if (cmd.Type == AgentCommandTypes.RepairSystem)
+            {
+                _ = RunInBackgroundAsync(client, config.AgentId, secret, cmd, stoppingToken); // takes up to hours: reports keep going
+                continue;
+            }
+            var result = await Probes.ExecuteAsync(cmd, stoppingToken, _perf.Policy);
             // Confirm at once (a restart would otherwise power the PC off before the next report); fall back to the next report.
             if (!await client.SendResultsAsync(config.AgentId, secret, [result], stoppingToken)) _pendingResults.Add(result);
         }
         return TimeSpan.FromSeconds(Math.Clamp(response.IntervalSeconds, 15, 3600));
+    }
+
+    /// <summary>Runs a long command beside the report loop and sends its result when it ends (or with the next report).</summary>
+    private async Task RunInBackgroundAsync(ServerClient client, Guid agentId, string secret, AgentCommand cmd, CancellationToken ct)
+    {
+        CommandResult result;
+        try { result = await Probes.ExecuteAsync(cmd, ct, _perf.Policy); }
+        catch (OperationCanceledException) { return; } // the service is stopping
+        catch (Exception ex) when (ex is not OutOfMemoryException) { result = new CommandResult(cmd.Id, false, ex.Message, DateTimeOffset.UtcNow); }
+        AgentLog.Write($"Command {cmd.Type} finished: {(result.Success ? "ok" : "failed")}");
+        try { if (await client.SendResultsAsync(agentId, secret, [result], ct)) return; }
+        catch (Exception ex) when (ex is ObjectDisposedException or HttpRequestException or TaskCanceledException or IOException) { }
+        _late.Enqueue(result);
     }
 
     /// <summary>
@@ -184,6 +209,7 @@ public sealed class AgentWorker : Microsoft.Extensions.Hosting.BackgroundService
 
     private async Task<AgentReport> BuildReportAsync(CancellationToken ct)
     {
+        while (_late.TryDequeue(out var late)) _pendingResults.Add(late);
         if (DateTimeOffset.UtcNow - _statusAt > TimeSpan.FromMinutes(15))
         {
             (_defender, _lastUpdate) = await Probes.StatusAsync(ct);
@@ -214,6 +240,7 @@ public sealed class AgentWorker : Microsoft.Extensions.Hosting.BackgroundService
 
         var (os, build) = MetricsCollector.OsInfo();
         var (memTotal, memUsed) = MetricsCollector.Memory();
+        var perf = _perf.Tick(memTotal > 0 ? 100.0 * memUsed / memTotal : 0, DateTimeOffset.UtcNow);
         return new AgentReport
         {
             MachineName = Environment.MachineName,
@@ -225,7 +252,8 @@ public sealed class AgentWorker : Microsoft.Extensions.Hosting.BackgroundService
             Disks = MetricsCollector.Disks(),
             IpAddresses = MetricsCollector.IpAddresses(),
             LoggedOnUsers = MetricsCollector.LoggedOnUsers(),
-            TopProcesses = MetricsCollector.TopProcesses(),
+            TopProcesses = perf.TopMemory, TopCpu = perf.TopCpu, Heavy = perf.Heavy, MemoryHighSince = perf.MemoryHighSince,
+            PerformanceActions = perf.Actions,
             Defender = _defender, LastUpdateInstalled = _lastUpdate,
             RebootPending = MetricsCollector.RebootPending(),
             Software = software,
