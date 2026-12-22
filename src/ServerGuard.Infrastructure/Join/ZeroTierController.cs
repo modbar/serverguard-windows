@@ -39,6 +39,18 @@ public sealed class ZeroTierCentral(string token, HttpClient? http = null, strin
         return new ZtNetwork(networkId, j?["config"]?["name"]?.GetValue<string>(), j?["totalMemberCount"]?.GetValue<int>() ?? 0);
     }
 
+    /// <summary>Every network this account's token can see (its own and those shared with it).</summary>
+    public async Task<IReadOnlyList<ZtNetwork>> ListNetworksAsync(CancellationToken ct)
+    {
+        var j = await ZeroTierHttp.SendAsync(_http, Req(HttpMethod.Get, "network"), ct);
+        return (j as JsonArray ?? []).OfType<JsonObject>()
+            .Select(n => new ZtNetwork(
+                n["id"]?.GetValue<string>() ?? "",
+                n["config"]?["name"]?.GetValue<string>() is { Length: > 0 } name ? name : null,
+                n["totalMemberCount"]?.GetValue<int>() ?? 0))
+            .Where(n => n.Id.Length > 0).ToList();
+    }
+
     public async Task<IReadOnlyList<ZtMember>> ListMembersAsync(string networkId, CancellationToken ct)
     {
         var j = await ZeroTierHttp.SendAsync(_http, Req(HttpMethod.Get, $"network/{networkId}/member"), ct);

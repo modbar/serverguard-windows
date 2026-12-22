@@ -533,11 +533,15 @@ export interface JoinRecord {
 }
 
 export type ZtMode = 'manual' | 'central' | 'selfHosted'
-export interface ZtNetworkView { id: string; name: string; mode: ZtMode; networkId: string; controllerUrl?: string; hasToken: boolean; serverAddress?: string; maxDevices?: number; used: number }
+export interface ZtNetworkView { id: string; name: string; mode: ZtMode; networkId: string; controllerUrl?: string; hasToken: boolean; serverAddress?: string; maxDevices?: number; used: number; accountId?: string }
+/** A ZeroTier Central account: its token is never sent to the browser. */
+export interface ZtAccountView { id: string; name: string; hasToken: boolean; networks: number }
+export interface ZtDiscoveredNetwork { networkId: string; name?: string; members: number; addedAs?: string }
 export interface ZtHealth { installed: boolean; serviceResponding: boolean; online: boolean; networkStatus?: string; controllerReachable: boolean; controllerLatencyMs?: number; problem?: string; checkedUtc: string; healthy: boolean; unknown: boolean }
 export interface ZtNetworkStatus { id: string; name: string; networkId: string; adapterFound: boolean; alias?: string; address?: string; networkCategory?: string; health?: ZtHealth }
 export interface ZeroTierInfo {
   networks: ZtNetworkView[]
+  accounts: ZtAccountView[]
   server: { installed: boolean; isDomainController: boolean; domain?: string; domainError?: string; networks: ZtNetworkStatus[] }
 }
 

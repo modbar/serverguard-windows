@@ -139,7 +139,11 @@ public sealed class ZeroTierNetwork
     public string Mode { get; set; } = "manual";
     public string NetworkId { get; set; } = "";
     public string? ControllerUrl { get; set; }
+    /// <summary>Self-hosted controllers only (authtoken.secret). Central networks use the token of their account
+    /// (<see cref="AccountId"/>); 1.17 kept it here and it is moved into an account on first read.</summary>
     public string? ProtectedToken { get; set; }
+    /// <summary>The ZeroTier Central account ("central" mode) whose API token manages this network.</summary>
+    public Guid? AccountId { get; set; }
     /// <summary>This server's address on this network; empty = detect the local adapter of this network.</summary>
     public string? ServerAddress { get; set; }
     /// <summary>Device limit of the plan (e.g. the free plan); join commands move on to the next network when it is reached.</summary>
@@ -148,9 +152,12 @@ public sealed class ZeroTierNetwork
 }
 
 public sealed record ZeroTierNetworkView(Guid Id, string Name, string Mode, string NetworkId, string? ControllerUrl, bool HasToken, string? ServerAddress,
-    int? MaxDevices, int Used);
+    int? MaxDevices, int Used, Guid? AccountId = null);
 
-public sealed record ZeroTierNetworkUpdate(string? Name, string Mode, string? NetworkId, string? ControllerUrl, string? Token, string? ServerAddress, int? MaxDevices = null);
+/// <param name="AccountId">Central mode: the account whose token manages the network. Without it, a <paramref name="Token"/>
+/// reuses the account that has the same token or creates one.</param>
+public sealed record ZeroTierNetworkUpdate(string? Name, string Mode, string? NetworkId, string? ControllerUrl, string? Token, string? ServerAddress, int? MaxDevices = null,
+    Guid? AccountId = null);
 
 public sealed record ZtNetworkStatus(Guid Id, string Name, string NetworkId, bool AdapterFound, string? Alias, string? Address, string? NetworkCategory, ZtServerHealth? Health);
 
@@ -206,14 +213,16 @@ public sealed class DjoinProvisioner(ILogger<DjoinProvisioner> logger) : IOfflin
 /// Branches (name prefix, OU, join key, connection type), join requests from ServerGuard.Join.exe, the join history and the
 /// ZeroTier controller (devices waiting for approval).
 /// </summary>
-public sealed class JoinService(
+public sealed partial class JoinService(
     SecretBox secrets, DirectoryService directory, DomainService domain, AgentRegistry agents, IOfflineJoinProvisioner provisioner,
-    TimeProvider clock, ILogger<JoinService> logger, Func<ZeroTierNetwork, IZeroTierController?>? controllerFactory = null)
+    TimeProvider clock, ILogger<JoinService> logger, Func<ZeroTierNetwork, IZeroTierController?>? controllerFactory = null,
+    Func<string, ZeroTierCentral>? centralFactory = null)
 {
     private readonly string _branchesFile = JsonFile.PathOf("join", "branches.json");
     private readonly string _historyFile = JsonFile.PathOf("join", "history.json");
     private readonly string _ztFile = JsonFile.PathOf("join", "zerotier.json");
     private readonly string _ztNetworksFile = JsonFile.PathOf("join", "zerotier-networks.json");
+    private readonly string _ztAccountsFile = JsonFile.PathOf("join", "zerotier-accounts.json");
     private readonly SemaphoreSlim _gate = new(1, 1);
 
     // ---------------- branches ----------------
@@ -527,7 +536,7 @@ public sealed class JoinService(
     /// <summary>All ZeroTier networks; the single network of 1.2-1.7 (join/zerotier.json) is migrated on first read.</summary>
     public IReadOnlyList<ZeroTierNetwork> ZeroTierNetworks()
     {
-        if (JsonFile.Load<List<ZeroTierNetwork>>(_ztNetworksFile) is { } list) return list;
+        if (JsonFile.Load<List<ZeroTierNetwork>>(_ztNetworksFile) is { } list) return MigrateTokensToAccounts(list);
         var legacy = JsonFile.Load<ZeroTierSettings>(_ztFile);
         var migrated = new List<ZeroTierNetwork>();
         if (legacy is { Mode: "manual" or "central" or "selfHosted", NetworkId: { } id } && ZeroTierIds.IsNetworkId(id))
@@ -543,7 +552,7 @@ public sealed class JoinService(
             JsonFile.Save(_historyFile, history);
         }
         JsonFile.Save(_ztNetworksFile, migrated);
-        return migrated;
+        return MigrateTokensToAccounts(migrated);
     }
 
     public ZeroTierNetwork Network(Guid id) => ZeroTierNetworks().FirstOrDefault(n => n.Id == id) ?? throw new KeyNotFoundException("ZeroTier network not found.");
@@ -555,7 +564,8 @@ public sealed class JoinService(
     }
 
     private ZeroTierNetworkView View(ZeroTierNetwork n, IReadOnlyList<JoinRecord> history) =>
-        new(n.Id, n.Name, n.Mode, n.NetworkId, n.ControllerUrl, !string.IsNullOrEmpty(n.ProtectedToken), n.ServerAddress, n.MaxDevices, UsedFromHistory(n, history));
+        new(n.Id, n.Name, n.Mode, n.NetworkId, n.ControllerUrl, HasToken(n), n.ServerAddress, n.MaxDevices, UsedFromHistory(n, history),
+            n.Mode == "central" ? n.AccountId : null);
 
     /// <summary>Devices joined through ServerGuard on this network, plus this server when it is a member.</summary>
     private int UsedFromHistory(ZeroTierNetwork n, IReadOnlyList<JoinRecord> history) =>
@@ -591,12 +601,23 @@ public sealed class JoinService(
             n.Mode = mode;
             n.NetworkId = nwid;
             n.ControllerUrl = url;
-            if (!string.IsNullOrWhiteSpace(u.Token)) n.ProtectedToken = secrets.Protect(u.Token.Trim());
-            if (mode == "manual") n.ProtectedToken = null; // manual approval: no API access is kept
+            var accounts = ZeroTierAccounts().ToList();
+            if (mode == "central")
+            {
+                n.AccountId = AccountFor(accounts, u.AccountId, u.Token, n.AccountId, n.Name);
+                n.ProtectedToken = null; // the account holds the token
+            }
+            else
+            {
+                n.AccountId = null;
+                if (mode == "selfHosted" && !string.IsNullOrWhiteSpace(u.Token)) n.ProtectedToken = secrets.Protect(u.Token.Trim());
+                if (mode == "manual") n.ProtectedToken = null; // manual approval: no API access is kept
+            }
             n.ServerAddress = string.IsNullOrEmpty(address) ? null : address;
             n.MaxDevices = u.MaxDevices;
             if (id is null) list.Add(n);
             JsonFile.Save(_ztNetworksFile, list);
+            JsonFile.Save(_ztAccountsFile, accounts);
             return View(n, History());
         }
         finally { ZtGate.Release(); }
@@ -627,11 +648,11 @@ public sealed class JoinService(
     {
         if (n.Mode == "manual") return null;
         if (controllerFactory is not null) return controllerFactory(n);
-        var token = secrets.Unprotect(n.ProtectedToken);
+        var token = Token(n);
         if (token is null) return null;
         return n.Mode switch
         {
-            "central" => new ZeroTierCentral(token),
+            "central" => Central(token),
             "selfHosted" when n.ControllerUrl is { } url => new ZeroTierSelfHosted(url, token),
             _ => null,
         };

@@ -95,6 +95,19 @@ public class ZeroTierControllerTests
     }
 
     [Fact]
+    public async Task Central_lists_the_networks_of_an_account()
+    {
+        var h = new Handler(_ => Json("""
+            [{"id":"8056c2e21c000001","config":{"name":"Branches A"},"totalMemberCount":12},
+             {"id":"8056c2e21c000002","config":{"name":""},"totalMemberCount":0}]
+            """));
+        var nets = await new ZeroTierCentral("tok123", new HttpClient(h)).ListNetworksAsync(default);
+        Assert.Equal("https://api.zerotier.com/api/v1/network", h.Calls[0].Url);
+        Assert.Equal("token tok123", h.Calls[0].Auth);
+        Assert.Equal([new ZtNetwork("8056c2e21c000001", "Branches A", 12), new ZtNetwork("8056c2e21c000002", null, 0)], nets);
+    }
+
+    [Fact]
     public async Task Self_hosted_controller_uses_the_native_api()
     {
         var h = new Handler(r => r.RequestUri!.AbsolutePath switch
@@ -241,6 +254,8 @@ public class JoinServiceTests : IDisposable
         Assert.True(v.HasToken);
         Assert.DoesNotContain("secret-token", JsonSerializer.Serialize(svc.ZeroTierViews()));
         Assert.DoesNotContain("secret-token", File.ReadAllText(JsonFile.PathOf("join", "zerotier-networks.json"))); // DPAPI-protected at rest
+        Assert.DoesNotContain("secret-token", File.ReadAllText(JsonFile.PathOf("join", "zerotier-accounts.json")));
+        Assert.DoesNotContain("secret-token", JsonSerializer.Serialize(svc.ZeroTierAccountViews()));
         var kept = await svc.SaveZeroTierNetworkAsync(v.Id, Net("8056c2e21c000001", "central", name: "Main"), default); // empty token keeps the old one
         Assert.True(kept.HasToken);
         Assert.Equal("Main", kept.Name);
@@ -277,13 +292,127 @@ public class JoinServiceTests : IDisposable
         {
             new() { Id = Guid.NewGuid(), ComputerName = "BR1-PC-001", ZeroTierNodeId = "0f0f0f0f0f", Status = JoinStatus.Completed },
         });
-        var svc = Service(Ad(), new FakeProvisioner());
+        var svc = Service(new CentralStub(), secrets);
         var n = Assert.Single(svc.ZeroTierNetworks());
         Assert.Equal(("central", "8056c2e21c000001", "10.147.17.111"), (n.Mode, n.NetworkId, n.ServerAddress));
-        Assert.Equal("old-token", secrets.Unprotect(n.ProtectedToken));
+        Assert.Null(n.ProtectedToken); // the token moved into an account
+        Assert.Equal("old-token", secrets.Unprotect(svc.ZeroTierAccounts().Single(a => a.Id == n.AccountId).ProtectedToken));
         Assert.Equal(["a1b2c3d4e5"], n.RejectedNodes);
         Assert.Equal("8056c2e21c000001", Assert.Single(svc.History()).ZeroTierNetworkId);
         Assert.Equal(2, svc.ZeroTierViews().Single().Used); // the joined PC + this server
+    }
+
+    /// <summary>Fake ZeroTier Central: lists <paramref name="networks"/> and records the token of every call.</summary>
+    private sealed class CentralStub(string networksJson = "[]") : HttpMessageHandler
+    {
+        public List<string> Tokens { get; } = [];
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            Tokens.Add(request.Headers.Authorization?.Parameter ?? "");
+            var json = request.RequestUri!.AbsolutePath.EndsWith("/network") ? networksJson : """{"config":{"name":"net"},"totalMemberCount":1}""";
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json) });
+        }
+    }
+
+    private static JoinService Service(CentralStub central, SecretBox? secrets = null)
+    {
+        var ps = Ad();
+        secrets ??= new SecretBox(new FakeMachineProtector());
+        var agents = new AgentRegistry(secrets, TimeProvider.System, NullLogger<AgentRegistry>.Instance);
+        return new JoinService(secrets, new DirectoryService(ps), new DomainService(ps), agents, new FakeProvisioner(), TimeProvider.System,
+            NullLogger<JoinService>.Instance, centralFactory: t => new ZeroTierCentral(t, new HttpClient(central)));
+    }
+
+    [Fact]
+    public void Per_network_tokens_of_1_17_become_accounts_shared_by_token()
+    {
+        var secrets = new SecretBox(new FakeMachineProtector());
+        JsonFile.Save(JsonFile.PathOf("join", "zerotier-networks.json"), new List<ZeroTierNetwork>
+        {
+            new() { Name = "Cairo A", Mode = "central", NetworkId = "8056c2e21c000001", ProtectedToken = secrets.Protect("token-one") },
+            new() { Name = "Cairo B", Mode = "central", NetworkId = "8056c2e21c000002", ProtectedToken = secrets.Protect("token-one") },
+            new() { Name = "Alex", Mode = "central", NetworkId = "8056c2e21c000003", ProtectedToken = secrets.Protect("token-two") },
+            new() { Name = "No token", Mode = "central", NetworkId = "8056c2e21c000004" },
+            new() { Name = "Own controller", Mode = "selfHosted", NetworkId = "8056c2e21c000005", ControllerUrl = "http://ctl:9993", ProtectedToken = secrets.Protect("auth-secret") },
+            new() { Name = "Manual", Mode = "manual", NetworkId = "8056c2e21c000006" },
+        });
+        var svc = Service(new CentralStub(), secrets);
+        var nets = svc.ZeroTierNetworks();
+        var accounts = svc.ZeroTierAccounts();
+        Assert.Equal(["Cairo A", "Alex"], accounts.Select(a => a.Name));
+        Assert.Equal("token-one", secrets.Unprotect(accounts[0].ProtectedToken));
+        Assert.Equal([accounts[0].Id, accounts[0].Id, accounts[1].Id, (Guid?)null, null, null], nets.Select(n => n.AccountId));
+        Assert.All(nets.Where(n => n.Mode == "central"), n => Assert.Null(n.ProtectedToken));
+        Assert.Equal("auth-secret", secrets.Unprotect(nets[4].ProtectedToken)); // self-hosted keeps its own token
+        Assert.Equal([true, true, true, false, true, false], svc.ZeroTierViews().Select(v => v.HasToken));
+        Assert.Equal([2, 1], svc.ZeroTierAccountViews().Select(a => a.Networks));
+        Assert.Equal(2, Service(new CentralStub(), secrets).ZeroTierAccounts().Count); // migrated once
+    }
+
+    [Fact]
+    public async Task ZeroTier_accounts_keep_their_token_secret_and_cannot_be_deleted_in_use()
+    {
+        var svc = Service(new CentralStub());
+        await Assert.ThrowsAsync<ArgumentException>(() => svc.SaveZeroTierAccountAsync(null, new ZeroTierAccountUpdate("No token", null), default));
+        var a = await svc.SaveZeroTierAccountAsync(null, new ZeroTierAccountUpdate(" Account 1 ", "tok-account-1"), default);
+        Assert.Equal(("Account 1", true, 0), (a.Name, a.HasToken, a.Networks));
+        await Assert.ThrowsAsync<ArgumentException>(() => svc.SaveZeroTierAccountAsync(null, new ZeroTierAccountUpdate("Again", " tok-account-1 "), default));
+        var renamed = await svc.SaveZeroTierAccountAsync(a.Id, new ZeroTierAccountUpdate("Branches", ""), default); // empty token keeps it
+        Assert.True(renamed.HasToken);
+        Assert.DoesNotContain("tok-account-1", JsonSerializer.Serialize(svc.ZeroTierAccountViews()));
+        Assert.DoesNotContain("tok-account-1", File.ReadAllText(JsonFile.PathOf("join", "zerotier-accounts.json")));
+
+        await Assert.ThrowsAsync<ArgumentException>(() => svc.SaveZeroTierNetworkAsync(null, Net("8056c2e21c000001", "central") with { AccountId = Guid.NewGuid() }, default));
+        var n = await svc.SaveZeroTierNetworkAsync(null, Net("8056c2e21c000001", "central") with { AccountId = a.Id }, default);
+        Assert.Equal((a.Id, true), (n.AccountId, n.HasToken));
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => svc.DeleteZeroTierAccountAsync(a.Id, default));
+        Assert.Contains("ZeroTier 1", ex.Message);
+        await svc.SaveZeroTierNetworkAsync(n.Id, Net("8056c2e21c000001", "manual"), default);
+        Assert.Null(svc.Network(n.Id).AccountId);
+        Assert.True(await svc.DeleteZeroTierAccountAsync(a.Id, default));
+        Assert.False(await svc.DeleteZeroTierAccountAsync(a.Id, default));
+    }
+
+    [Fact]
+    public async Task A_central_network_saved_with_a_token_reuses_or_creates_its_account()
+    {
+        var svc = Service(new CentralStub());
+        var a = await svc.SaveZeroTierAccountAsync(null, new ZeroTierAccountUpdate("Account 1", "tok-1"), default);
+        var reuse = await svc.SaveZeroTierNetworkAsync(null, Net("8056c2e21c000001", "central", "tok-1"), default);
+        Assert.Equal(a.Id, reuse.AccountId);
+        var created = await svc.SaveZeroTierNetworkAsync(null, Net("8056c2e21c000002", "central", "tok-2", name: "Alex"), default);
+        Assert.NotEqual(a.Id, created.AccountId);
+        Assert.Equal(["Account 1", "Alex"], svc.ZeroTierAccountViews().Select(x => x.Name));
+        var kept = await svc.SaveZeroTierNetworkAsync(created.Id, Net("8056c2e21c000002", "central", name: "Alex 2"), default);
+        Assert.Equal(created.AccountId, kept.AccountId); // no token, no account: keeps its account
+    }
+
+    [Fact]
+    public async Task Discovery_lists_an_accounts_networks_and_marks_those_already_added()
+    {
+        var central = new CentralStub("""
+            [{"id":"8056c2e21c000002","config":{"name":"Zeta"},"totalMemberCount":3},{"id":"8056c2e21c000001","config":{"name":"Alpha"},"totalMemberCount":7}]
+            """);
+        var svc = Service(central);
+        var a = await svc.SaveZeroTierAccountAsync(null, new ZeroTierAccountUpdate("Account 1", "tok-1"), default);
+        var added = await svc.SaveZeroTierNetworkAsync(null, Net("8056c2e21c000001", "manual"), default);
+        var found = await svc.DiscoverZeroTierAsync(a.Id, default);
+        Assert.Equal(["tok-1"], central.Tokens);
+        Assert.Equal([new ZtDiscoveredNetwork("8056c2e21c000001", "Alpha", 7, added.Id), new ZtDiscoveredNetwork("8056c2e21c000002", "Zeta", 3, null)], found);
+        await Assert.ThrowsAsync<KeyNotFoundException>(() => svc.DiscoverZeroTierAsync(Guid.NewGuid(), default));
+    }
+
+    [Fact]
+    public async Task Central_networks_reach_the_controller_with_their_accounts_token()
+    {
+        var central = new CentralStub();
+        var svc = Service(central);
+        var a = await svc.SaveZeroTierAccountAsync(null, new ZeroTierAccountUpdate("Account 1", "tok-1"), default);
+        var n = await svc.SaveZeroTierNetworkAsync(null, Net("8056c2e21c000001", "central") with { AccountId = a.Id }, default);
+        await svc.TestZeroTierAsync(n.Id, default);
+        await svc.SaveZeroTierAccountAsync(a.Id, new ZeroTierAccountUpdate("Account 1", "tok-1-new"), default);
+        await svc.TestZeroTierAsync(n.Id, default); // one token change covers every network of the account
+        Assert.Equal(["tok-1", "tok-1-new"], central.Tokens);
     }
 
     [Fact]

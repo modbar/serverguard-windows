@@ -16,7 +16,7 @@ import ErrorIcon from '@mui/icons-material/Error'
 import DownloadIcon from '@mui/icons-material/Download'
 import {
   api, vpnDevices, type Branch, type BranchConnection, type BranchRequest, type JoinCommands, type JoinRecord, type VpnDevice, type ZeroTierInfo, type ZtMember,
-  type ZtMode, type ZtNetworkStatus, type ZtNetworkView,
+  type ZtAccountView, type ZtDiscoveredNetwork, type ZtMode, type ZtNetworkStatus, type ZtNetworkView,
 } from '../api'
 import { ConfirmDialog, CopyField, OuSelect, QueryError, fmtDate, useNotify } from '../components/common'
 
@@ -254,19 +254,122 @@ function ZeroTier() {
         <Typography variant="caption" color="text.secondary">{t('join.serverHelp')} {t('join.multiHelp')}</Typography>
       </Stack></CardContent></Card>
 
+      <Accounts accounts={info.data.accounts} onChanged={refresh} />
+
       <Box><Button variant="contained" startIcon={<AddIcon />} onClick={() => setEdit('new')}>{t('join.addNetwork')}</Button></Box>
       {info.data.networks.length === 0 && <Alert severity="info">{t('join.noNetworks')}</Alert>}
       {info.data.networks.map(n => (
-        <NetworkCard key={n.id} n={n} status={srv.networks.find(s => s.id === n.id)} onEdit={() => setEdit(n)} onDelete={() => setDel(n)} />
+        <NetworkCard key={n.id} n={n} account={info.data.accounts.find(a => a.id === n.accountId)} status={srv.networks.find(s => s.id === n.id)}
+          onEdit={() => setEdit(n)} onDelete={() => setDel(n)} />
       ))}
-      {edit && <NetworkDialog network={edit === 'new' ? null : edit} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); refresh() }} />}
+      {edit && <NetworkDialog network={edit === 'new' ? null : edit} accounts={info.data.accounts} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); refresh() }} />}
       <ConfirmDialog open={!!del} danger title={t('join.deleteNetwork')} text={t('join.deleteNetworkText', { name: del?.name })} busy={remove.isPending}
         onConfirm={() => del && remove.mutate(del)} onClose={() => setDel(null)} />
     </Stack>
   )
 }
 
-function NetworkCard({ n, status, onEdit, onDelete }: { n: ZtNetworkView; status?: ZtNetworkStatus; onEdit: () => void; onDelete: () => void }) {
+// ZeroTier Central accounts: one API token each, used by every network of that account. The token never comes back from the server.
+function Accounts({ accounts, onChanged }: { accounts: ZtAccountView[]; onChanged: () => void }) {
+  const { t } = useTranslation()
+  const notify = useNotify()
+  const [edit, setEdit] = useState<ZtAccountView | 'new' | null>(null)
+  const [del, setDel] = useState<ZtAccountView | null>(null)
+  const [discover, setDiscover] = useState<ZtAccountView | null>(null)
+  const remove = useMutation({ mutationFn: (a: ZtAccountView) => api.del(`/api/join/zerotier/accounts/${a.id}`),
+    onSuccess: () => { setDel(null); onChanged() }, onError: e => { setDel(null); notify(e.message, 'error') } })
+  return (
+    <Card><CardContent><Stack spacing={1.5}>
+      <Stack direction="row" alignItems="center" spacing={1}>
+        <Typography fontWeight={600}>{t('join.accounts')}</Typography>
+        <Box flexGrow={1} />
+        <Button size="small" startIcon={<AddIcon />} onClick={() => setEdit('new')}>{t('join.addAccount')}</Button>
+      </Stack>
+      <Typography variant="caption" color="text.secondary">{t('join.accountsHelp')}</Typography>
+      {accounts.length === 0 && <Alert severity="info">{t('join.noAccounts')}</Alert>}
+      {accounts.map(a => (
+        <Stack key={a.id} direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap
+          sx={{ border: 1, borderColor: 'divider', borderRadius: 1, px: 1.5, py: 1 }}>
+          <KeyIcon fontSize="small" color="action" />
+          <Typography fontWeight={600}>{a.name}</Typography>
+          {a.hasToken && <Chip size="small" color="success" variant="outlined" label={t('join.tokenOk')} />}
+          <Chip size="small" label={a.networks ? t('join.accountNetworks', { count: a.networks }) : t('join.accountNoNetworks')} />
+          <Box flexGrow={1} />
+          <Button size="small" onClick={() => setDiscover(a)}>{t('join.showNetworks')}</Button>
+          <Tooltip title={t('join.edit')}><IconButton size="small" onClick={() => setEdit(a)}><EditIcon fontSize="small" /></IconButton></Tooltip>
+          <Tooltip title={t('common.delete')}><IconButton size="small" color="error" onClick={() => setDel(a)}><DeleteIcon fontSize="small" /></IconButton></Tooltip>
+        </Stack>
+      ))}
+      {edit && <AccountDialog account={edit === 'new' ? null : edit} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); onChanged() }} />}
+      {discover && <DiscoverDialog account={discover} onClose={() => setDiscover(null)} onAdded={onChanged} />}
+      <ConfirmDialog open={!!del} danger title={t('join.deleteAccount')} text={t('join.deleteAccountText', { name: del?.name })} busy={remove.isPending}
+        onConfirm={() => del && remove.mutate(del)} onClose={() => setDel(null)} />
+    </Stack></CardContent></Card>
+  )
+}
+
+function AccountDialog({ account, onClose, onSaved }: { account: ZtAccountView | null; onClose: () => void; onSaved: () => void }) {
+  const { t } = useTranslation()
+  const notify = useNotify()
+  const [name, setName] = useState(account?.name ?? '')
+  const [token, setToken] = useState('')
+  const save = useMutation({
+    mutationFn: () => account ? api.put(`/api/join/zerotier/accounts/${account.id}`, { name, token }) : api.post('/api/join/zerotier/accounts', { name, token }),
+    onSuccess: onSaved, onError: e => notify(e.message, 'error'),
+  })
+  return (
+    <Dialog open onClose={onClose} maxWidth="sm" fullWidth>
+      <DialogTitle>{account ? account.name : t('join.addAccount')}</DialogTitle>
+      <DialogContent><Stack spacing={2} sx={{ mt: 1 }}>
+        <TextField size="small" label={t('join.accountName')} placeholder={t('join.accountNameHint')} value={name} onChange={e => setName(e.target.value)} />
+        <TextField size="small" type="password" label="API Access Token" value={token} autoComplete="off"
+          placeholder={account?.hasToken ? t('join.tokenSaved') : ''} onChange={e => setToken(e.target.value)}
+          helperText={`${t('join.tokenHelpCentral')} ${account ? t('join.accountTokenHelp') : ''}`} slotProps={{ htmlInput: { dir: 'ltr' } }} />
+      </Stack></DialogContent>
+      <DialogActions>
+        <Button onClick={onClose}>{t('common.cancel')}</Button>
+        <Button variant="contained" disabled={save.isPending || (!account && !token.trim())} onClick={() => save.mutate()}>{t('common.save')}</Button>
+      </DialogActions>
+    </Dialog>
+  )
+}
+
+/** The networks an account's token can see: add any of them to ServerGuard in one click. */
+function DiscoverDialog({ account, onClose, onAdded }: { account: ZtAccountView; onClose: () => void; onAdded: () => void }) {
+  const { t } = useTranslation()
+  const notify = useNotify()
+  const found = useQuery({ queryKey: ['join-zt-discover', account.id], queryFn: () => api.get<ZtDiscoveredNetwork[]>(`/api/join/zerotier/accounts/${account.id}/networks`), retry: false })
+  const add = useMutation({
+    mutationFn: (n: ZtDiscoveredNetwork) => api.post('/api/join/zerotier/networks', { name: n.name ?? n.networkId, mode: 'central', networkId: n.networkId, accountId: account.id }),
+    onSuccess: () => { void found.refetch(); onAdded() }, onError: e => notify(e.message, 'error'),
+  })
+  return (
+    <Dialog open onClose={onClose} maxWidth="sm" fullWidth>
+      <DialogTitle>{t('join.discoverTitle', { name: account.name })}</DialogTitle>
+      <DialogContent><Stack spacing={1.5}>
+        {found.isPending && <LinearProgress />}
+        {found.isError && <QueryError error={found.error} />}
+        {found.data && (found.data.length === 0
+          ? <Alert severity="info">{t('join.discoverEmpty')}</Alert>
+          : <Alert severity="success">{t('join.discoverOk', { count: found.data.length })}</Alert>)}
+        {found.data?.map(n => (
+          <Stack key={n.networkId} direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
+            <Typography fontWeight={600}>{n.name ?? '—'}</Typography>
+            <Chip size="small" variant="outlined" label={<span dir="ltr">{n.networkId}</span>} />
+            <Chip size="small" label={t('join.members', { count: n.members })} />
+            <Box flexGrow={1} />
+            {n.addedAs
+              ? <Chip size="small" color="success" icon={<CheckIcon />} label={t('join.alreadyAdded')} />
+              : <Button size="small" variant="outlined" startIcon={<AddIcon />} disabled={add.isPending} onClick={() => add.mutate(n)}>{t('join.addThis')}</Button>}
+          </Stack>
+        ))}
+      </Stack></DialogContent>
+      <DialogActions><Button onClick={onClose}>{t('common.close')}</Button></DialogActions>
+    </Dialog>
+  )
+}
+
+function NetworkCard({ n, account, status, onEdit, onDelete }: { n: ZtNetworkView; account?: ZtAccountView; status?: ZtNetworkStatus; onEdit: () => void; onDelete: () => void }) {
   const { t } = useTranslation()
   const notify = useNotify()
   const hasApi = n.mode !== 'manual'
@@ -281,6 +384,7 @@ function NetworkCard({ n, status, onEdit, onDelete }: { n: ZtNetworkView; status
           <Typography fontWeight={700}>{n.name}</Typography>
           <Chip size="small" variant="outlined" label={<span dir="ltr">{n.networkId}</span>} />
           <Chip size="small" label={t(`join.mode.${n.mode}`)} />
+          {account && <Chip size="small" color="primary" variant="outlined" icon={<KeyIcon />} label={account.name} />}
           <Chip size="small" color={full ? 'error' : 'default'} label={n.maxDevices ? t('join.usage', { used: n.used, max: n.maxDevices }) : t('join.usageNoMax', { used: n.used })} />
           <Box flexGrow={1} />
           {hasApi && <Button size="small" disabled={test.isPending} onClick={() => test.mutate()}>{t('join.test')}</Button>}
@@ -300,16 +404,18 @@ function NetworkCard({ n, status, onEdit, onDelete }: { n: ZtNetworkView; status
   )
 }
 
-function NetworkDialog({ network, onClose, onSaved }: { network: ZtNetworkView | null; onClose: () => void; onSaved: () => void }) {
+function NetworkDialog({ network, accounts, onClose, onSaved }: { network: ZtNetworkView | null; accounts: ZtAccountView[]; onClose: () => void; onSaved: () => void }) {
   const { t } = useTranslation()
   const notify = useNotify()
   const [v, setV] = useState({
     name: network?.name ?? '', mode: (network?.mode ?? 'manual') as ZtMode, networkId: network?.networkId ?? '', controllerUrl: network?.controllerUrl ?? '',
     token: '', serverAddress: network?.serverAddress ?? '', maxDevices: network?.maxDevices?.toString() ?? '',
+    accountId: network?.accountId ?? (accounts.length === 1 ? accounts[0].id : ''),
   })
   const save = useMutation({
     mutationFn: () => {
-      const body = { ...v, maxDevices: v.maxDevices.trim() ? Number(v.maxDevices) : null }
+      const central = v.mode === 'central'
+      const body = { ...v, maxDevices: v.maxDevices.trim() ? Number(v.maxDevices) : null, accountId: central && v.accountId ? v.accountId : null, token: central ? '' : v.token }
       return network ? api.put(`/api/join/zerotier/networks/${network.id}`, body) : api.post('/api/join/zerotier/networks', body)
     },
     onSuccess: onSaved, onError: e => notify(e.message, 'error'),
@@ -327,18 +433,22 @@ function NetworkDialog({ network, onClose, onSaved }: { network: ZtNetworkView |
         <TextField size="small" label="Network ID" value={v.networkId} onChange={e => setV({ ...v, networkId: e.target.value.trim() })} slotProps={{ htmlInput: { dir: 'ltr', maxLength: 16 } }} />
         {v.mode === 'selfHosted' && <TextField size="small" label={t('join.ztUrl')} placeholder="http://controller:9993" value={v.controllerUrl}
           onChange={e => setV({ ...v, controllerUrl: e.target.value })} slotProps={{ htmlInput: { dir: 'ltr' } }} />}
-        {v.mode === 'manual'
-          ? <Alert severity="info">{t('join.manualHelp')}</Alert>
-          : <TextField size="small" type="password" label={v.mode === 'central' ? 'API Access Token' : 'authtoken.secret'} value={v.token}
-              placeholder={network?.hasToken ? t('join.tokenSaved') : ''} onChange={e => setV({ ...v, token: e.target.value })}
-              helperText={v.mode === 'central' ? t('join.tokenHelpCentral') : t('join.tokenHelpSelf')} />}
+        {v.mode === 'manual' && <Alert severity="info">{t('join.manualHelp')}</Alert>}
+        {v.mode === 'central' && (accounts.length === 0
+          ? <Alert severity="warning">{t('join.noAccountYet')}</Alert>
+          : <TextField select size="small" label={t('join.account')} value={v.accountId} onChange={e => setV({ ...v, accountId: e.target.value })}
+              helperText={!v.accountId ? t('join.chooseAccount') : undefined}>
+              {accounts.map(a => <MenuItem key={a.id} value={a.id}>{a.name}</MenuItem>)}
+            </TextField>)}
+        {v.mode === 'selfHosted' && <TextField size="small" type="password" label="authtoken.secret" value={v.token}
+          placeholder={network?.hasToken ? t('join.tokenSaved') : ''} onChange={e => setV({ ...v, token: e.target.value })} helperText={t('join.tokenHelpSelf')} />}
         <TextField size="small" label={t('join.serverAddress')} value={v.serverAddress}
           onChange={e => setV({ ...v, serverAddress: e.target.value.trim() })} helperText={t('join.serverAddressHelp')} slotProps={{ htmlInput: { dir: 'ltr' } }} />
         <TextField size="small" type="number" label={t('join.maxDevices')} value={v.maxDevices} onChange={e => setV({ ...v, maxDevices: e.target.value })} helperText={t('join.maxDevicesHelp')} />
       </Stack></DialogContent>
       <DialogActions>
         <Button onClick={onClose}>{t('common.cancel')}</Button>
-        <Button variant="contained" disabled={save.isPending || v.networkId.length !== 16} onClick={() => save.mutate()}>{t('common.save')}</Button>
+        <Button variant="contained" disabled={save.isPending || v.networkId.length !== 16 || (v.mode === 'central' && !v.accountId)} onClick={() => save.mutate()}>{t('common.save')}</Button>
       </DialogActions>
     </Dialog>
   )

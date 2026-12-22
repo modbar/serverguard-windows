@@ -120,7 +120,32 @@ public static class JoinEndpoints
 
         // ---- ZeroTier (one or more networks)
         g.MapGet("/zerotier", async (JoinService j, CancellationToken ct) =>
-            Results.Ok(new { networks = j.ZeroTierViews(), server = await j.ServerStatusAsync(ct) }));
+            Results.Ok(new { networks = j.ZeroTierViews(), accounts = j.ZeroTierAccountViews(), server = await j.ServerStatusAsync(ct) }));
+        // ZeroTier Central accounts: one API token each, shared by the networks of that account. Tokens are never returned.
+        g.MapPost("/zerotier/accounts", async (ZeroTierAccountUpdate u, HttpContext ctx, JoinService j, IAuditLog audit, CancellationToken ct) =>
+            await Zt(async () =>
+            {
+                var v = await j.SaveZeroTierAccountAsync(null, u, ct);
+                await audit.AppendAsync(new AuditEvent(ctx.User.UserName(), "join.zerotier.account.add", v.Id.ToString(), v.Name, true, AuthEndpoints.Ip(ctx)), ct);
+                return Results.Ok(v);
+            }));
+        g.MapPut("/zerotier/accounts/{id:guid}", async (Guid id, ZeroTierAccountUpdate u, HttpContext ctx, JoinService j, IAuditLog audit, CancellationToken ct) =>
+            await Zt(async () =>
+            {
+                var v = await j.SaveZeroTierAccountAsync(id, u, ct);
+                var what = string.IsNullOrWhiteSpace(u.Token) ? v.Name : $"{v.Name}, new token";
+                await audit.AppendAsync(new AuditEvent(ctx.User.UserName(), "join.zerotier.account.settings", v.Id.ToString(), what, true, AuthEndpoints.Ip(ctx)), ct);
+                return Results.Ok(v);
+            }));
+        g.MapDelete("/zerotier/accounts/{id:guid}", async (Guid id, HttpContext ctx, JoinService j, IAuditLog audit, CancellationToken ct) =>
+            await Zt(async () =>
+            {
+                if (!await j.DeleteZeroTierAccountAsync(id, ct)) return Results.NotFound();
+                await audit.AppendAsync(new AuditEvent(ctx.User.UserName(), "join.zerotier.account.delete", id.ToString(), null, true, AuthEndpoints.Ip(ctx)), ct);
+                return Results.Ok();
+            }));
+        g.MapGet("/zerotier/accounts/{id:guid}/networks", async (Guid id, JoinService j, CancellationToken ct) =>
+            await Zt(async () => Results.Ok(await j.DiscoverZeroTierAsync(id, ct))));
         g.MapPost("/zerotier/networks", async (ZeroTierNetworkUpdate u, HttpContext ctx, JoinService j, IAuditLog audit, CancellationToken ct) =>
             await Zt(async () =>
             {
