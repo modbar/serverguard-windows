@@ -413,7 +413,7 @@ export interface DefenderOverview {
   signatureAgeDays: number; signatureVersion?: string; engineVersion?: string; quickScanEnd?: string; fullScanEnd?: string
   cloudProtection?: string; pua?: string; networkProtection?: string; controlledFolderAccess?: string; asrRulesEnabled: number; error?: string
 }
-export interface ThreatInfo { threatId: string; name?: string; severity?: string; detected?: string; resolved: boolean; resources: string[]; user?: string; process?: string }
+export interface ThreatInfo { threatId: string; name?: string; severity?: string; detected?: string; resolved: boolean; resources: string[]; user?: string; process?: string; category: string }
 export interface SecuritySettings {
   autoBlock: boolean; blockHours: number; bruteForceThreshold: number; bruteForceWindowMinutes: number; sprayDistinctUsers: number
   sprayWindowMinutes: number; kerberoastServices: number; whitelist: string[]; ransomwareBlockSmb: boolean; ransomwareDisableAccount: boolean

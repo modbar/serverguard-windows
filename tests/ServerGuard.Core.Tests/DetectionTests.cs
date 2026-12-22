@@ -4,6 +4,29 @@ namespace ServerGuard.Core.Tests;
 
 public class DetectionTests
 {
+    [Theory]
+    [InlineData("Ransom:Win32/WannaCrypt", "ransomware")]
+    [InlineData("Trojan:Win32/Ransom.A", "ransomware")]
+    [InlineData("Trojan:Win32/Emotet", "trojan")]
+    [InlineData("TrojanDownloader:Win32/X", "trojan")]
+    [InlineData("TrojanSpy:Win32/X", "stealer")]
+    [InlineData("PWS:Win32/X", "stealer")]
+    [InlineData("Backdoor:Win32/X", "backdoor")]
+    [InlineData("Worm:Win32/X", "worm")]
+    [InlineData("Virus:DOS/X", "virus")]
+    [InlineData("Exploit:Win32/X", "exploit")]
+    [InlineData("HackTool:Win32/Mimikatz", "hacktool")]
+    [InlineData("PUA:Win32/X", "pua")]
+    [InlineData("PUADlcEnv:Win32/X", "pua")]
+    [InlineData("Adware:Win32/X", "pua")]
+    [InlineData("PUABundler:Win32/BitTorrent_BundleInstaller", "pua")]
+    [InlineData("PUADlManager:Win32/X", "pua")]
+    [InlineData("Behavior:Win32/X", "other")]
+    [InlineData("trojan:win32/x", "trojan")]
+    [InlineData(null, "other")]
+    [InlineData("", "other")]
+    public void Defender_threat_names_map_to_a_category(string? name, string expected) => Assert.Equal(expected, ThreatCategories.Of(name));
+
     private static readonly DateTimeOffset T0 = new(2026, 11, 23, 10, 0, 0, TimeSpan.Zero);
     private static ThreatDetector Detector(DetectionSettings? s = null) => new(() => s ?? new DetectionSettings());
     private static long _rid;

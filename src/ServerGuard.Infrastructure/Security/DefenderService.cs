@@ -7,7 +7,9 @@ public sealed record DefenderOverview(
     int SignatureAgeDays, string? SignatureVersion, string? EngineVersion, DateTimeOffset? QuickScanEnd, DateTimeOffset? FullScanEnd,
     string? CloudProtection, string? Pua, string? NetworkProtection, string? ControlledFolderAccess, int AsrRulesEnabled, string? Error);
 
-public sealed record ThreatInfo(string ThreatId, string? Name, string? Severity, DateTimeOffset? Detected, bool Resolved, IReadOnlyList<string> Resources, string? User, string? Process);
+/// <param name="Category">The kind of threat, from <see cref="ServerGuard.Core.Security.ThreatCategories"/> (e.g. ransomware, trojan, pua).</param>
+public sealed record ThreatInfo(string ThreatId, string? Name, string? Severity, DateTimeOffset? Detected, bool Resolved, IReadOnlyList<string> Resources, string? User, string? Process,
+    string Category);
 
 /// <summary>Microsoft Defender on the server (Defender module). Agents get scans/updates through agent commands.</summary>
 public sealed class DefenderService(IPowerShellExecutor ps)
@@ -64,7 +66,8 @@ public sealed class DefenderService(IPowerShellExecutor ps)
             var id = d.Str("ThreatID") ?? "";
             names.TryGetValue(id, out var t);
             return new ThreatInfo(id, t?.Str("ThreatName"), t?.Str("SeverityID") switch { "5" => "Severe", "4" => "High", "2" => "Moderate", "1" => "Low", var x => x },
-                d.Date("InitialDetectionTime"), d.Bool("ActionSuccess"), d.List("Resources"), d.Str("DomainUser"), d.Str("ProcessName"));
+                d.Date("InitialDetectionTime"), d.Bool("ActionSuccess"), d.List("Resources"), d.Str("DomainUser"), d.Str("ProcessName"),
+                ServerGuard.Core.Security.ThreatCategories.Of(t?.Str("ThreatName")));
         }).OrderByDescending(t => t.Detected).Take(200).ToList();
     }
 

@@ -17,6 +17,7 @@ import {
 } from '../api'
 import { ConfirmDialog, QueryError, fmtDate, useNotify } from '../components/common'
 import { OperationDialog } from '../components/OperationDialog'
+import { ThreatGuide } from '../components/ThreatGuide'
 
 const sevColor = (s: string) => (s === 'critical' ? 'error' : s === 'high' ? 'error' : s === 'medium' ? 'warning' : 'info')
 
@@ -115,7 +116,10 @@ function Detections() {
                 <TableRow key={d.id} hover>
                   <TableCell sx={{ whiteSpace: 'nowrap' }}>{fmtDate(d.time, i18n.language)}</TableCell>
                   <TableCell><Chip size="small" color={sevColor(d.severity)} label={t(`sec.sev.${d.severity}`)} /></TableCell>
-                  <TableCell><Typography variant="body2" fontWeight={600}>{d.title}</Typography><Typography variant="caption" color="text.secondary">{d.detail}</Typography></TableCell>
+                  <TableCell>
+                    <Typography variant="body2" fontWeight={600}>{d.title}</Typography><Typography variant="caption" color="text.secondary">{d.detail}</Typography>
+                    <ThreatGuide group="detection" type={d.kind} active={d.severity === 'critical'} />
+                  </TableCell>
                   <TableCell sx={{ direction: 'ltr' }}>{d.sourceIp ?? d.user}</TableCell>
                 </TableRow>
               ))}
@@ -190,17 +194,18 @@ function Defender({ manage }: { manage: boolean }) {
       </Grid>
       <Card><CardContent>
         <Typography fontWeight={600} gutterBottom>{t('sec.threats')} ({d.data.threats.length})</Typography>
-        <Table size="small"><TableBody>
+        <Box sx={{ overflowX: 'auto' }}><Table size="small"><TableBody>
           {d.data.threats.map(x => (
             <TableRow key={`${x.threatId}-${x.detected}`}>
               <TableCell sx={{ whiteSpace: 'nowrap' }}>{fmtDate(x.detected, i18n.language)}</TableCell>
-              <TableCell sx={{ direction: 'ltr' }}>{x.name}</TableCell><TableCell>{x.severity}</TableCell>
-              <TableCell sx={{ direction: 'ltr', fontSize: 12 }}>{x.resources.slice(0, 2).join(', ')}</TableCell>
+              <TableCell><Box sx={{ direction: 'ltr', textAlign: 'start' }}>{x.name}</Box><ThreatGuide group="defender" type={x.category} active={!x.resolved} /></TableCell>
+              <TableCell>{x.severity}</TableCell>
+              <TableCell sx={{ direction: 'ltr', fontSize: 12, wordBreak: 'break-all', minWidth: 220 }}>{x.resources.slice(0, 2).join(', ')}</TableCell>
               <TableCell><Chip size="small" color={x.resolved ? 'success' : 'error'} label={x.resolved ? t('sec.resolved') : t('sec.active')} /></TableCell>
             </TableRow>
           ))}
           {d.data.threats.length === 0 && <TableRow><TableCell>{t('sec.noThreats')}</TableCell></TableRow>}
-        </TableBody></Table>
+        </TableBody></Table></Box>
       </CardContent></Card>
       <OperationDialog id={op?.id ?? null} title={op?.title ?? ''} onClose={() => { setOp(null); void d.refetch() }} />
     </Stack>
