@@ -16,11 +16,31 @@ public sealed record Detection(
     string? SourceIp = null, string? User = null, bool BlockSuggested = false)
 {
     public string Id { get; init; } = Guid.NewGuid().ToString("N");
+    /// <summary>A block was suggested but not applied because the IP is a known company device.</summary>
+    public bool Held { get; init; }
+    /// <summary>The company device the IP belongs to, when the block was held.</summary>
+    public string? Device { get; init; }
+}
+
+public enum AutoBlockAction { None, Block, Hold }
+
+/// <summary>
+/// Whether a detection blocks its source IP. A company device (AD computer, ZeroTier member, agent) is held instead
+/// of blocked unless the admin opted in: a user mistyping a password must not cut the PC off the network.
+/// </summary>
+public static class AutoBlockPolicy
+{
+    public static AutoBlockAction Decide(bool blockSuggested, bool autoBlock, bool blockKnownDevices, string? ip, bool known) =>
+        !blockSuggested || !autoBlock || ip is null ? AutoBlockAction.None
+        : known && !blockKnownDevices ? AutoBlockAction.Hold
+        : AutoBlockAction.Block;
 }
 
 public sealed record DetectionSettings
 {
     public bool AutoBlock { get; init; } = true;
+    /// <summary>Also auto-block IPs of known company devices (off: their blocks are held for the admin).</summary>
+    public bool BlockKnownDevices { get; init; }
     public int BlockHours { get; init; } = 24;
     public int BruteForceThreshold { get; init; } = 10;
     public int BruteForceWindowMinutes { get; init; } = 5;

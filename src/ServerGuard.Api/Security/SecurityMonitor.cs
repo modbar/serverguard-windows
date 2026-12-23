@@ -61,12 +61,24 @@ public sealed class SecurityMonitor(
         if (batch.Count == 0) return;
         var found = detector.Process(batch);
         if (found.Count == 0) return;
-        store.Add(found);
         var s = settings.Get();
-        foreach (var d in found)
+        var decided = new List<(Detection D, AutoBlockAction Action)>();
+        foreach (var f in found)
         {
-            alerts.Raise($"det:{d.Kind}:{d.SourceIp ?? d.User}", Map(d.Severity), "security", d.Title, d.Detail, d.SourceIp ?? d.User);
-            if (d.BlockSuggested && s.AutoBlock && d.SourceIp is { } ip)
+            var known = f.BlockSuggested && s.AutoBlock && f.SourceIp is { } sip ? await knownDevices.ResolveAsync(sip, ct) : null;
+            var action = AutoBlockPolicy.Decide(f.BlockSuggested, s.AutoBlock, s.BlockKnownDevices, f.SourceIp, known?.Known == true);
+            decided.Add((action == AutoBlockAction.Hold ? f with { Held = true, Device = known?.Device ?? f.SourceIp } : f, action));
+        }
+        store.Add(decided.Select(x => x.D));
+        foreach (var (d, action) in decided)
+        {
+            var detail = action == AutoBlockAction.Hold
+                ? $"{d.Detail} Not blocked automatically: {d.Device} is a company device. Block it from Security > Detections if this is an attack."
+                : d.Detail;
+            alerts.Raise($"det:{d.Kind}:{d.SourceIp ?? d.User}", Map(d.Severity), "security", d.Title, detail, d.SourceIp ?? d.User);
+            if (action == AutoBlockAction.Hold)
+                await audit.AppendAsync(new AuditEvent("ServerGuard", "security.ip.autoblock.held", d.SourceIp!, $"{d.Title} ({d.Device})", true), ct);
+            if (action == AutoBlockAction.Block && d.SourceIp is { } ip)
             {
                 try
                 {

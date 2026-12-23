@@ -32,7 +32,7 @@ export function Security({ me }: { me: Me }) {
         {['overview', 'detections', 'defender', 'firewall', 'ransomware', 'integrity', 'settings'].map(k => <Tab key={k} label={t(`sec.tab.${k}`)} />)}
       </Tabs>
       {tab === 0 && <Overview />}
-      {tab === 1 && <Detections />}
+      {tab === 1 && <Detections manage={manage} />}
       {tab === 2 && <Defender manage={manage} />}
       {tab === 3 && <Firewall manage={manage} />}
       {tab === 4 && <Ransomware manage={manage} />}
@@ -94,9 +94,19 @@ function Overview() {
   )
 }
 
-function Detections() {
+function Detections({ manage }: { manage: boolean }) {
   const { t, i18n } = useTranslation()
+  const notify = useNotify()
+  const qc = useQueryClient()
   const list = useQuery({ queryKey: ['detections'], queryFn: () => api.get<Detection[]>('/api/security/detections?take=500'), refetchInterval: 30_000 })
+  const fw = useQuery({ queryKey: ['firewall'], queryFn: () => api.get<{ blocked: BlockedIp[] }>('/api/security/firewall'), enabled: manage })
+  const blockedNow = new Set((fw.data?.blocked ?? []).map(b => b.ip))
+  const [toBlock, setToBlock] = useState<Detection | null>(null)
+  const block = useMutation({
+    mutationFn: (d: Detection) => api.post('/api/security/firewall/block', { ip: d.sourceIp, reason: d.title, hours: null }),
+    onSuccess: () => { notify(t('sec.blocked')); setToBlock(null); void qc.invalidateQueries({ queryKey: ['firewall'] }); void qc.invalidateQueries({ queryKey: ['security'] }) },
+    onError: e => notify(e.message, 'error'),
+  })
   const [sev, setSev] = useState('all')
   const rows = (list.data ?? []).filter(d => sev === 'all' || d.severity === sev)
   return (
@@ -119,6 +129,14 @@ function Detections() {
                   <TableCell>
                     <Typography variant="body2" fontWeight={600}>{d.title}</Typography><Typography variant="caption" color="text.secondary">{d.detail}</Typography>
                     <ThreatGuide group="detection" type={d.kind} active={d.severity === 'critical'} />
+                    {d.held && d.sourceIp && (
+                      <Stack direction="row" spacing={1} sx={{ mt: 0.5, alignItems: 'center', flexWrap: 'wrap' }}>
+                        <Chip size="small" color="info" variant="outlined" label={t('sec.held', { device: d.device ?? d.sourceIp })} />
+                        {blockedNow.has(d.sourceIp)
+                          ? <Chip size="small" icon={<BlockIcon />} label={t('sec.blocked')} />
+                          : manage && <Button size="small" color="error" startIcon={<BlockIcon />} onClick={() => setToBlock(d)}>{t('sec.blockIp')}</Button>}
+                      </Stack>
+                    )}
                   </TableCell>
                   <TableCell sx={{ direction: 'ltr' }}>{d.sourceIp ?? d.user}</TableCell>
                 </TableRow>
@@ -128,6 +146,9 @@ function Detections() {
           </Table>
         </TableContainer>
       </Card>
+      <ConfirmDialog open={!!toBlock} danger title={t('sec.blockIp')} busy={block.isPending}
+        text={t('sec.blockHeldConfirm', { ip: toBlock?.sourceIp, device: toBlock?.device ?? toBlock?.sourceIp })}
+        onConfirm={() => toBlock && block.mutate(toBlock)} onClose={() => setToBlock(null)} />
     </Stack>
   )
 }
@@ -436,6 +457,10 @@ function Settings({ manage }: { manage: boolean }) {
       <Stack spacing={2}>
         <Typography fontWeight={600}>{t('sec.detectionSettings')}</Typography>
         {sw('autoBlock')}
+        <Box>
+          {sw('blockKnownDevices')}
+          <Typography variant="caption" color="text.secondary" component="div">{t('sec.blockKnownHelp')}</Typography>
+        </Box>
         <Grid container spacing={2}>
           {num('blockHours')}{num('bruteForceThreshold')}{num('bruteForceWindowMinutes')}{num('sprayDistinctUsers')}{num('sprayWindowMinutes')}{num('kerberoastServices')}
         </Grid>

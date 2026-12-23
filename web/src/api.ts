@@ -414,7 +414,7 @@ export interface DashboardData {
 // ---------------- Security ----------------
 
 export type DetectionSeverity = 'low' | 'medium' | 'high' | 'critical'
-export interface Detection { id: string; kind: string; severity: DetectionSeverity; title: string; detail: string; time: string; sourceIp?: string; user?: string }
+export interface Detection { id: string; kind: string; severity: DetectionSeverity; title: string; detail: string; time: string; sourceIp?: string; user?: string; held?: boolean; device?: string }
 export interface FirewallProfile { name: string; enabled: boolean; defaultInbound?: string; defaultOutbound?: string; logBlocked: boolean }
 export interface BlockedIp { ip: string; reason: string; source: string; createdUtc: string; expiresUtc?: string; by?: string }
 export interface RansomBlock { user: string; shares: string[]; reason: string; at: string; accountDisabled: boolean }
@@ -431,7 +431,7 @@ export interface DefenderOverview {
 }
 export interface ThreatInfo { threatId: string; name?: string; severity?: string; detected?: string; resolved: boolean; resources: string[]; user?: string; process?: string; category: string }
 export interface SecuritySettings {
-  autoBlock: boolean; blockHours: number; bruteForceThreshold: number; bruteForceWindowMinutes: number; sprayDistinctUsers: number
+  autoBlock: boolean; blockKnownDevices: boolean; blockHours: number; bruteForceThreshold: number; bruteForceWindowMinutes: number; sprayDistinctUsers: number
   sprayWindowMinutes: number; kerberoastServices: number; whitelist: string[]; ransomwareBlockSmb: boolean; ransomwareDisableAccount: boolean
   respondToFileScreen: boolean; integrityPaths: string[]; trustedPrograms?: string[]
 }
