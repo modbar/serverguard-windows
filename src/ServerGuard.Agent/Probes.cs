@@ -35,6 +35,21 @@ public static class Probes
         } | ConvertTo-Json -Compress -Depth 4
         """;
 
+    // Fixed script: remove every active threat, then say what is still active (same test as the status: not ActionSuccess).
+    private const string RemoveThreatsScript = """
+        $ErrorActionPreference = 'Stop'
+        $active = { @(Get-MpThreatDetection | Where-Object { -not $_.ActionSuccess }) }
+        $before = (& $active).Count
+        if ($before -eq 0) { 'No active threats.'; exit 0 }
+        Remove-MpThreat
+        Start-Sleep -Seconds 5
+        $left = & $active
+        $known = @{}; Get-MpThreat | ForEach-Object { $known[[string]$_.ThreatID] = $_.ThreatName }
+        $names = @($left | ForEach-Object { if ($known[[string]$_.ThreatID]) { $known[[string]$_.ThreatID] } else { "ThreatID $($_.ThreatID)" } } | Select-Object -Unique)
+        "Removed $($before - $left.Count) of $before. Left: $($left.Count)" + $(if ($names.Count) { ' (' + ($names -join ', ') + ')' } else { '' })
+        if ($left.Count -gt 0) { exit 2 }
+        """;
+
     public static async Task<(DefenderStatus? Defender, DateTimeOffset? LastUpdate)> StatusAsync(CancellationToken ct)
     {
         var (ok, output) = await RunAsync("powershell.exe",
@@ -107,6 +122,7 @@ public static class Probes
             AgentCommandTypes.CleanDisk => Repairs.CleanDisk(policy),
             AgentCommandTypes.RepairPrinter => await Repairs.PrinterAsync(ct),
             AgentCommandTypes.RepairNetwork => await Repairs.NetworkAsync(ct),
+            AgentCommandTypes.RemoveThreats => await RunAsync("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", Encode(RemoveThreatsScript)], TimeSpan.FromMinutes(10), ct),
             _ => (false, $"Unknown command '{cmd.Type}'."),
         };
         var output = r.Output.Length > 2000 ? r.Output[..2000] : r.Output;

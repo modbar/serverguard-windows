@@ -214,7 +214,13 @@ function Defender({ manage }: { manage: boolean }) {
         </Grid>
       </Grid>
       <Card><CardContent>
-        <Typography fontWeight={600} gutterBottom>{t('sec.threats')} ({d.data.threats.length})</Typography>
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1, flexWrap: 'wrap' }}>
+          <Typography fontWeight={600}>{t('sec.threats')} ({d.data.threats.length})</Typography>
+          {manage && d.data.threats.some(x => !x.resolved) && (
+            <Button size="small" color="error" variant="contained" disabled={start.isPending}
+              onClick={() => start.mutate({ url: '/api/security/defender/remove-threats', title: t('sec.removeThreats') })}>{t('sec.removeThreats')}</Button>
+          )}
+        </Box>
         <Box sx={{ overflowX: 'auto' }}><Table size="small"><TableBody>
           {d.data.threats.map(x => (
             <TableRow key={`${x.threatId}-${x.detected}`}>

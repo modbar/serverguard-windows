@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
@@ -12,9 +12,10 @@ import KeyIcon from '@mui/icons-material/VpnKey'
 import DeleteIcon from '@mui/icons-material/DeleteOutline'
 import CircleIcon from '@mui/icons-material/Circle'
 import TuneIcon from '@mui/icons-material/Tune'
+import BlockIcon from '@mui/icons-material/Block'
 import { Area, AreaChart, ResponsiveContainer, Tooltip as ChartTooltip, XAxis, YAxis } from 'recharts'
 import type { Me } from '../api'
-import { api, formatBytes, type AgentDetail, type AgentSummary, type DefenderStatus, type PerformancePolicy, type ProcessMetric, type CommandView, type Enrollment } from '../api'
+import { api, formatBytes, type AgentDetail, type AgentSummary, type IsolationState, type DefenderStatus, type PerformancePolicy, type ProcessMetric, type CommandView, type Enrollment } from '../api'
 import { can } from '../perm'
 import { ConfirmDialog, CopyField, fmtDate, useNotify } from '../components/common'
 import { RemoteConnect } from './RemoteSupport'
@@ -41,7 +42,23 @@ export function CommandChip({ c }: { c: CommandView }) {
   )
 }
 
-const COMMANDS = ['gpupdate', 'defender-quick-scan', 'defender-full-scan', 'defender-update', 'inventory', 'time-resync',
+/** The first agent version that can remove threats and isolate the device. */
+const THREAT_RESPONSE = '1.21.0'
+/** Threat kinds whose steps say to cut the device off the network. */
+const ISOLATE_KINDS = new Set(['ransomware', 'hacktool', 'stealer', 'backdoor', 'worm'])
+
+function atLeast(version: string | null | undefined, min: string) {
+  if (!version) return false
+  const a = version.split(/[-+]/)[0].split('.').map(Number)
+  const b = min.split('.').map(Number)
+  for (let i = 0; i < 3; i++) {
+    const x = a[i] || 0, y = b[i] || 0
+    if (x !== y) return x > y
+  }
+  return true
+}
+
+const COMMANDS = ['gpupdate', 'defender-quick-scan', 'defender-full-scan', 'defender-update', 'defender-remove-threats', 'inventory', 'time-resync',
   'clean-disk', 'repair-printer', 'repair-network', 'repair-windows-update', 'repair-system', 'message', 'restart', 'shutdown'] as const
 
 export function Agents({ me }: { me: Me }) {
@@ -96,6 +113,7 @@ export function Agents({ me }: { me: Me }) {
                           <Typography variant="body2" fontWeight={600} sx={{ direction: 'ltr' }}>{a.machineName}</Typography>
                           <Typography variant="caption" color="text.secondary">{a.os}</Typography>
                         </Box>
+                        {a.isolation?.isolated && <Chip size="small" color="error" label={t('agents.tr.isolatedChip')} />}
                         {a.rebootPending && <Chip size="small" color="warning" variant="outlined" label={t('dash.reboot')} />}
                       </Stack>
                     </TableCell>
@@ -222,7 +240,7 @@ function AgentDialog({ id, manage, activity, onClose }: { id: string; manage: bo
                     })}
                   </Grid>
                 </Grid>
-                {s?.defender && s.defender.activeThreats > 0 && <ActiveThreats def={s.defender} />}
+                {s && <ThreatResponse s={s} manage={manage} />}
                 <PerformancePanel d={d} manage={manage} onClose={setCloseProg} />
               </Stack>
             )}
@@ -392,8 +410,62 @@ function PerformanceSettingsDialog({ onClose }: { onClose: () => void }) {
   )
 }
 
+type ResponseAction = 'remove' | 'scan' | 'isolate' | 'unisolate'
+
+/** Isolation banner, the threats, and the buttons to remove them, scan, isolate or release: all run by the agent, from here. */
+function ThreatResponse({ s, manage }: { s: AgentSummary; manage: boolean }) {
+  const { t } = useTranslation()
+  const qc = useQueryClient()
+  const notify = useNotify()
+  const [ask, setAsk] = useState<ResponseAction | null>(null)
+  const capable = atLeast(s.agentVersion, THREAT_RESPONSE)
+  const threats = s.defender?.activeThreats ?? 0
+  const iso = s.isolation?.isolated ? s.isolation : null
+  const run = useMutation({
+    mutationFn: (a: ResponseAction) =>
+      a === 'isolate' ? api.post(`/api/agents/${s.id}/isolate`)
+        : a === 'unisolate' ? api.post(`/api/agents/${s.id}/unisolate`)
+          : api.post(`/api/agents/${s.id}/commands`, { type: a === 'remove' ? 'defender-remove-threats' : 'defender-full-scan', argument: null }),
+    onSuccess: () => { setAsk(null); notify(t('agents.queued')); void qc.invalidateQueries({ queryKey: ['agent', s.id] }); void qc.invalidateQueries({ queryKey: ['agents'] }) },
+    onError: e => { setAsk(null); notify(e.message, 'error') },
+  })
+  const isolateButton = manage && capable && !iso
+    ? <Button size="small" color="error" variant="outlined" startIcon={<BlockIcon />} onClick={() => setAsk('isolate')}>{t('agents.tr.isolate')}</Button>
+    : undefined
+  return (
+    <Stack spacing={1.5}>
+      {iso && <IsolatedBanner iso={iso} onRelease={manage ? () => setAsk('unisolate') : undefined} />}
+      {s.defender && threats > 0 && <ActiveThreats def={s.defender} isolate={isolateButton} />}
+      {manage && (
+        <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', alignItems: 'center' }}>
+          <Button size="small" variant={threats > 0 ? 'contained' : 'outlined'} color="error" disabled={!capable || threats === 0} onClick={() => setAsk('remove')}>
+            {t('agents.tr.remove')}
+          </Button>
+          <Button size="small" variant="outlined" onClick={() => setAsk('scan')}>{t('agents.tr.scan')}</Button>
+          {!iso && <Button size="small" variant="outlined" color="error" startIcon={<BlockIcon />} disabled={!capable} onClick={() => setAsk('isolate')}>{t('agents.tr.isolate')}</Button>}
+          {!capable && <Typography variant="caption" color="warning.main">{t('agents.tr.updateAgent', { v: THREAT_RESPONSE })}</Typography>}
+        </Box>
+      )}
+      <ConfirmDialog open={!!ask} danger={ask === 'isolate' || ask === 'remove'} busy={run.isPending}
+        title={ask ? t(`agents.tr.${ask}`) : ''} text={ask ? t(`agents.tr.confirm.${ask}`, { pc: s.machineName }) : ''}
+        onConfirm={() => ask && run.mutate(ask)} onClose={() => setAsk(null)} />
+    </Stack>
+  )
+}
+
+function IsolatedBanner({ iso, onRelease }: { iso: IsolationState; onRelease?: () => void }) {
+  const { t, i18n } = useTranslation()
+  return (
+    <Alert severity="error" action={onRelease && <Button color="inherit" size="small" onClick={onRelease}>{t('agents.tr.unisolate')}</Button>}>
+      <Box fontWeight={600}>{t('agents.tr.isolatedTitle')}</Box>
+      <Box>{t('agents.tr.isolatedSince', { date: fmtDate(iso.since ?? undefined, i18n.language), by: iso.by ?? '—' })}</Box>
+      {iso.allowed.length > 0 && <Box>{t('agents.tr.reachable')}: <span dir="ltr">{iso.allowed.join(', ')}</span></Box>}
+    </Alert>
+  )
+}
+
 /** The threats Defender found on the device and has not removed, each with its kind and what to do. */
-function ActiveThreats({ def }: { def: DefenderStatus }) {
+function ActiveThreats({ def, isolate }: { def: DefenderStatus; isolate?: ReactNode }) {
   const { t, i18n } = useTranslation()
   return (
     <Box>
@@ -407,7 +479,7 @@ function ActiveThreats({ def }: { def: DefenderStatus }) {
                 {[x.severity && t('agents.threatSeverity', { s: t(`agents.sev.${x.severity}`, { defaultValue: x.severity }) }), x.detected && fmtDate(x.detected, i18n.language)].filter(Boolean).join(' · ')}
               </Typography>
               {x.resource && <Typography variant="caption" color="text.secondary" component="div" sx={{ direction: 'ltr', textAlign: 'start', wordBreak: 'break-all' }}>{x.resource}</Typography>}
-              <Box sx={{ mt: 0.5 }}><ThreatGuide group="defender" type={x.category} active /></Box>
+              <Box sx={{ mt: 0.5 }}><ThreatGuide group="defender" type={x.category} active actions={ISOLATE_KINDS.has(x.category) ? isolate : undefined} /></Box>
             </Box>
           ))}
         </Stack>

@@ -19,6 +19,7 @@ switch (cmd)
     case "status": return Status();
     case "version" or "--version": Console.WriteLine($"ServerGuard Agent {AgentInfo.Version}"); return 0;
     case "selftest": return SelfTest();
+    case "unisolate": return await UnisolateAsync();
     case "help" or "--help" or "-h" or "/?":
         Console.WriteLine("""
             ServerGuard Agent
@@ -28,6 +29,8 @@ switch (cmd)
                   --thumbprint pins the server's self-signed certificate (shown on the Devices page).
               ServerGuard.Agent.exe uninstall      Removes the service, files and enrollment.
               ServerGuard.Agent.exe status         Shows enrollment and service state.
+              ServerGuard.Agent.exe unisolate      Emergency: lifts a ServerGuard network isolation on this PC
+                                                   (when the server cannot do it). Run as Administrator.
             """);
         return 0;
 }
@@ -136,6 +139,15 @@ int Status()
     var svc = ServiceController.GetServices().FirstOrDefault(s => s.ServiceName == ServiceName);
     Console.WriteLine($"Service:  {(svc is null ? "not installed" : svc.Status.ToString())}");
     return 0;
+}
+
+static async Task<int> UnisolateAsync()
+{
+    if (!IsAdmin()) return Fail("Run as Administrator.");
+    var r = await new ServerGuard.Agent.Security.Isolation().UnisolateAsync(Guid.Empty, CancellationToken.None);
+    Console.WriteLine(r.Output);
+    AgentLog.Write($"unisolate run on the PC: {r.Output}");
+    return r.Success ? 0 : 1;
 }
 
 static bool IsAdmin() => new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator);

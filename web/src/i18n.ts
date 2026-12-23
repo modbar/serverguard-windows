@@ -278,6 +278,18 @@ const en = {
   agents: {
     tab: 'Monitored devices (agent)', tabAd: 'Computers in AD', addDevices: 'Add devices', none: 'No agents yet. Click "Add devices" to install the ServerGuard agent on PCs and servers.',
     user: 'Signed-in user', disk: 'Fullest disk', lastUpdate: 'Last Windows update', lastSeen: 'Last report', threats: 'threats', rtOff: 'Protection OFF',
+      tr: {
+        remove: 'Remove threats', scan: 'Full scan', isolate: 'Isolate device', unisolate: 'Release isolation', isolatedChip: 'Isolated',
+        isolatedTitle: 'This device is isolated from the network',
+        isolatedSince: 'Since {{date}}, by {{by}}. It can reach only the ServerGuard servers, its DNS and DHCP, and ZeroTier.',
+        reachable: 'Reachable', updateAgent: 'Update the agent on this device to {{v}} or later to remove threats and isolate it.',
+        confirm: {
+          remove: 'Remove every active threat Defender found on {{pc}}? The result says what was removed and what is left.',
+          scan: 'Start a Defender full scan on {{pc}}? It runs in the background and can take a few hours.',
+          isolate: 'Isolate {{pc}}? It loses the network, shares, the internet and other PCs, and keeps only ServerGuard, so you can still scan and release it from here. The user gets a message. If the PC cannot reach ServerGuard within 15 minutes, the isolation undoes itself.',
+          unisolate: 'Release {{pc}}? Its firewall goes back exactly as it was. Do this only after the threat is removed.',
+        },
+      },
     activeThreats: 'Active threats ({{n}})', threatsOldAgent: 'The agent on this device is older than 1.19 and sends only the number of threats. Update it to see each threat\'s name, kind and what to do.', threatSeverity: 'Severity: {{s}}',
     sev: { Low: 'Low', Moderate: 'Moderate', High: 'High', Severe: 'Severe' },
     perf: {
@@ -295,7 +307,7 @@ const en = {
     tabHealth: 'Health', tabSoftware: 'Software ({{n}})', tabCommands: 'Commands', boot: 'Started', sigAge: 'signatures {{n}} days old', topProcesses: 'Top memory users',
     cmd: {
       gpupdate: 'Apply Group Policy now', 'time-resync': 'Sync the clock from the domain', 'defender-quick-scan': 'Defender quick scan', 'defender-full-scan': 'Defender full scan',
-      'defender-update': 'Update antivirus signatures', inventory: 'Refresh software inventory', message: 'Send a message to the user',
+      'defender-update': 'Update antivirus signatures', 'defender-remove-threats': 'Remove active threats', isolate: 'Isolate from the network', unisolate: 'Release isolation', inventory: 'Refresh software inventory', message: 'Send a message to the user',
       restart: 'Restart (1 minute warning)', shutdown: 'Shut down (1 minute warning)',
       'close-program': 'Close a program', 'clean-disk': 'Clean temp files now', 'repair-printer': 'Repair printing', 'repair-network': 'Repair network',
       'repair-windows-update': 'Repair Windows Update', 'repair-system': 'Repair system files (DISM + SFC)',
@@ -371,7 +383,7 @@ const en = {
     hardenTitle: 'Apply recommended protection', hardenHelp: 'Turns on real-time, behavior and cloud protection, blocks unwanted apps, enables network protection and adds 12 Microsoft-recommended ASR rules.',
     asrBlock: 'Block mode for ASR rules (off = audit only, recommended first)', cfa: 'Controlled Folder Access', cfaAudit: 'Audit only (recommended on servers)',
     cfaOn: 'Block', cfaOff: 'Off', applyHardening: 'Apply', hardened: 'Protection settings applied', threats: 'Detected threats', resolved: 'Removed', active: 'Active',
-    noThreats: 'No threats detected', profiles: 'Firewall profiles', enableFw: 'Turn on all profiles', fwEnabled: 'Firewall enabled',
+    noThreats: 'No threats detected', removeThreats: 'Remove threats', profiles: 'Firewall profiles', enableFw: 'Turn on all profiles', fwEnabled: 'Firewall enabled',
     blocklist: 'Blocked IP addresses', blocklistHelp: 'Attackers detected by the engine are blocked automatically (inbound) for the configured time. This server, its gateway and whitelisted ranges are never blocked.',
     held: 'Not blocked: company device {{device}}', blockIp: 'Block IP',
     blockHeldConfirm: 'Block {{ip}} ({{device}}) in Windows Firewall on this server? That device loses the server completely, including file shares, sign-in and ZeroTier, until you unblock it from the Firewall tab.',
@@ -1803,6 +1815,18 @@ const ar: typeof en = {
   agents: {
     tab: 'الأجهزة المراقبة (الوكيل)', tabAd: 'الأجهزة في AD', addDevices: 'إضافة أجهزة', none: 'لا توجد أجهزة مراقبة بعد. اضغط "إضافة أجهزة" لتثبيت وكيل ServerGuard على الأجهزة والسيرفرات.',
     user: 'المستخدم الحالي', disk: 'أكثر قرص امتلاءً', lastUpdate: 'آخر تحديث Windows', lastSeen: 'آخر تقرير', threats: 'تهديدات', rtOff: 'الحماية متوقفة',
+      tr: {
+        remove: 'شيل التهديدات', scan: 'فحص كامل', isolate: 'اعزل الجهاز', unisolate: 'فك العزل', isolatedChip: 'معزول',
+        isolatedTitle: 'الجهاز ده معزول عن الشبكة',
+        isolatedSince: 'من {{date}}، بواسطة {{by}}. يقدر يوصل بس لسيرفرات ServerGuard والـ DNS والـ DHCP و ZeroTier.',
+        reachable: 'يوصل لـ', updateAgent: 'حدّث الـ Agent على الجهاز ده لـ {{v}} أو أحدث عشان تقدر تشيل التهديدات وتعزله.',
+        confirm: {
+          remove: 'تشيل كل التهديدات النشطة اللي Defender لقاها على {{pc}}؟ النتيجة هتقولك إيه اللي اتشال وإيه اللي فضل.',
+          scan: 'تبدأ فحص كامل بـ Defender على {{pc}}؟ بيشتغل في الخلفية وممكن ياخد كذا ساعة.',
+          isolate: 'تعزل {{pc}}؟ هيفقد الشبكة والفولدرات والإنترنت والأجهزة التانية، ويفضل متصل بـ ServerGuard بس، فتقدر تفحصه وتفك عزله من هنا. اليوزر هتوصله رسالة. ولو الجهاز ما وصلش لـ ServerGuard خلال 15 دقيقة، العزل بيتلغي لوحده.',
+          unisolate: 'تفك عزل {{pc}}؟ الـ Firewall بتاعه هيرجع زي ما كان بالظبط. اعمل ده بس بعد ما التهديد يتشال.',
+        },
+      },
     activeThreats: 'تهديدات نشطة ({{n}})', threatsOldAgent: 'الـ Agent على الجهاز ده أقدم من 1.19 وبيبعت عدد التهديدات بس. حدّثه عشان تشوف اسم كل تهديد ونوعه وإزاي تتعامل معاه.', threatSeverity: 'الخطورة: {{s}}',
     sev: { Low: 'منخفضة', Moderate: 'متوسطة', High: 'عالية', Severe: 'شديدة' },
     perf: {
@@ -1820,7 +1844,7 @@ const ar: typeof en = {
     tabHealth: 'الحالة', tabSoftware: 'البرامج ({{n}})', tabCommands: 'الأوامر', boot: 'وقت التشغيل', sigAge: 'التوقيعات عمرها {{n}} يوم', topProcesses: 'أكثر البرامج استهلاكًا للذاكرة',
     cmd: {
       gpupdate: 'تطبيق Group Policy الآن', 'time-resync': 'ظبط الساعة من الدومين', 'defender-quick-scan': 'فحص سريع بـ Defender', 'defender-full-scan': 'فحص كامل بـ Defender',
-      'defender-update': 'تحديث توقيعات الحماية', inventory: 'تحديث قائمة البرامج', message: 'إرسال رسالة للمستخدم',
+      'defender-update': 'تحديث توقيعات الحماية', 'defender-remove-threats': 'شيل التهديدات النشطة', isolate: 'عزل عن الشبكة', unisolate: 'فك العزل', inventory: 'تحديث قائمة البرامج', message: 'إرسال رسالة للمستخدم',
       restart: 'إعادة تشغيل (تنبيه قبلها بدقيقة)', shutdown: 'إيقاف التشغيل (تنبيه قبلها بدقيقة)',
       'close-program': 'قفل برنامج', 'clean-disk': 'تنضيف الملفات المؤقتة دلوقتي', 'repair-printer': 'إصلاح الطباعة', 'repair-network': 'إصلاح الشبكة',
       'repair-windows-update': 'إصلاح Windows Update', 'repair-system': 'إصلاح ملفات النظام (DISM + SFC)',
@@ -1896,7 +1920,7 @@ const ar: typeof en = {
     hardenTitle: 'تطبيق الحماية المُوصى بها', hardenHelp: 'يشغّل الحماية الفورية ومراقبة السلوك والحماية السحابية، ويمنع البرامج غير المرغوبة، ويفعّل حماية الشبكة ويضيف 12 قاعدة ASR موصى بها من Microsoft.',
     asrBlock: 'وضع الحجب لقواعد ASR (بدونه = مراقبة فقط، موصى به أولًا)', cfa: 'Controlled Folder Access', cfaAudit: 'مراقبة فقط (موصى به على السيرفرات)',
     cfaOn: 'حجب', cfaOff: 'إيقاف', applyHardening: 'تطبيق', hardened: 'تم تطبيق إعدادات الحماية', threats: 'التهديدات المكتشفة', resolved: 'أُزيل', active: 'نشط',
-    noThreats: 'لا توجد تهديدات', profiles: 'ملفات جدار الحماية', enableFw: 'تشغيل كل الملفات', fwEnabled: 'تم تشغيل جدار الحماية',
+    noThreats: 'لا توجد تهديدات', removeThreats: 'شيل التهديدات', profiles: 'ملفات جدار الحماية', enableFw: 'تشغيل كل الملفات', fwEnabled: 'تم تشغيل جدار الحماية',
     blocklist: 'عناوين IP المحظورة', blocklistHelp: 'المهاجمون الذين يكتشفهم المحرك يُحظرون تلقائيًا (الاتصال الوارد) للمدة المحددة. هذا السيرفر وبوابة الشبكة والعناوين المستثناة لا تُحظر أبدًا.',
     held: 'ما اتحظرش: جهاز تبع الشركة {{device}}', blockIp: 'احظر الـ IP',
     blockHeldConfirm: 'تحظر {{ip}} ({{device}}) في Windows Firewall على السيرفر ده؟ الجهاز ده هيفقد السيرفر خالص، الفولدرات والدخول و ZeroTier، لحد ما تشيل الحظر من تبويب جدار الحماية.',

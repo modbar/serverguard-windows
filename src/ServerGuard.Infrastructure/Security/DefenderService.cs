@@ -74,6 +74,15 @@ public sealed class DefenderService(IPowerShellExecutor ps)
     public Task<PsResult> ScanAsync(bool full, CancellationToken ct = default) =>
         ps.InvokeAsync(PsCommand.Of("Start-MpScan").With("ScanType", full ? "FullScan" : "QuickScan").WithTimeout(TimeSpan.FromHours(full ? 12 : 2)), ct);
 
+    /// <summary>Removes every active threat on this server (Remove-MpThreat) and returns the threats still active after it.</summary>
+    public async Task<(PsResult Result, IReadOnlyList<ThreatInfo> Left)> RemoveThreatsAsync(CancellationToken ct = default)
+    {
+        var r = await ps.InvokeAsync(PsCommand.Of("Remove-MpThreat").WithTimeout(TimeSpan.FromMinutes(10)), ct);
+        await Task.Delay(TimeSpan.FromSeconds(5), ct);
+        var left = (await ThreatsAsync(ct)).Where(t => !t.Resolved).ToList();
+        return (r, left);
+    }
+
     public Task<PsResult> UpdateSignaturesAsync(CancellationToken ct = default) =>
         ps.InvokeAsync(PsCommand.Of("Update-MpSignature").WithTimeout(TimeSpan.FromMinutes(20)), ct);
 

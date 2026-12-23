@@ -25,6 +25,7 @@ public sealed class AgentWorker : Microsoft.Extensions.Hosting.BackgroundService
     private readonly CredentialProtection.CredentialProtectionManager _credProtect = new();
     private readonly Telemetry.SysmonManager _sysmon = new();
     private readonly PerformanceManager _perf = new();
+    private readonly Security.Isolation _isolation = new();
     private readonly List<CommandResult> _pendingResults = [];
     /// <summary>Results of commands that finished in the background (system repair) and could not be sent at once.</summary>
     private readonly ConcurrentQueue<CommandResult> _late = new();
@@ -89,6 +90,9 @@ public sealed class AgentWorker : Microsoft.Extensions.Hosting.BackgroundService
                             }
                     }
                 }
+                // An isolation that never reached the server undoes itself (a wrong allow list must not lock the PC out).
+                try { if (await _isolation.CheckRollbackAsync(stoppingToken) is { } undone) _late.Enqueue(undone); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { AgentLog.Write($"Isolation check failed: {ex.Message}"); }
                 // Back off up to 10 minutes while the server is unreachable.
                 var wait = failures == 0 ? delay : TimeSpan.FromSeconds(Math.Min(600, delay.TotalSeconds * Math.Min(failures, 10)));
                 try { await Task.Delay(wait, stoppingToken); } catch (OperationCanceledException) { break; }
@@ -105,6 +109,7 @@ public sealed class AgentWorker : Microsoft.Extensions.Hosting.BackgroundService
     private async Task<TimeSpan> HandleAsync(ServerClient client, AgentConfig config, string secret, ReportResponse response, CancellationToken stoppingToken)
     {
         _pendingResults.Clear();
+        _isolation.ReportSucceeded();
         _activity.Acknowledge();
         _activity.Apply(response.Activity);
         _perf.Acknowledge();
@@ -132,7 +137,12 @@ public sealed class AgentWorker : Microsoft.Extensions.Hosting.BackgroundService
                 _ = RunInBackgroundAsync(client, config.AgentId, secret, cmd, stoppingToken); // takes up to hours: reports keep going
                 continue;
             }
-            var result = await Probes.ExecuteAsync(cmd, stoppingToken, _perf.Policy);
+            var result = cmd.Type switch
+            {
+                AgentCommandTypes.Isolate => await _isolation.IsolateAsync(cmd, [config.ServerUrl, .. config.FailoverServers?.Select(f => f.Url) ?? []], stoppingToken),
+                AgentCommandTypes.Unisolate => await _isolation.UnisolateAsync(cmd.Id, stoppingToken),
+                _ => await Probes.ExecuteAsync(cmd, stoppingToken, _perf.Policy),
+            };
             // Confirm at once (a restart would otherwise power the PC off before the next report); fall back to the next report.
             if (!await client.SendResultsAsync(config.AgentId, secret, [result], stoppingToken)) _pendingResults.Add(result);
         }
@@ -264,6 +274,7 @@ public sealed class AgentWorker : Microsoft.Extensions.Hosting.BackgroundService
             ClockUtc = DateTimeOffset.UtcNow,
             TimeZoneId = TimeZoneInfo.Local.Id,
             TimeSource = _timeSource,
+            Isolation = _isolation.Current(),
         };
     }
 }

@@ -54,6 +54,15 @@ public static class SecurityEndpoints
                 foreach (var e in r.Errors) op.Log("ERROR: " + e);
                 return r.Success;
             }));
+        manage.MapPost("/defender/remove-threats", (HttpContext ctx, DefenderService d, OperationTracker ops) =>
+            Start(ctx, ops, "security.defender.remove-threats", async op =>
+            {
+                op.Log("Removing every active threat on this server...");
+                var (r, left) = await d.RemoveThreatsAsync();
+                foreach (var e in r.Errors) op.Log("ERROR: " + e);
+                op.Log(left.Count == 0 ? "No active threats left." : $"Still active: {string.Join(", ", left.Select(t => t.Name ?? t.ThreatId))}");
+                return r.Success && left.Count == 0;
+            }));
         manage.MapPost("/defender/update", (HttpContext ctx, DefenderService d, OperationTracker ops) =>
             Start(ctx, ops, "security.defender.update", async op =>
             {

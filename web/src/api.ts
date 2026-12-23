@@ -375,7 +375,10 @@ export interface AgentSummary {
   id: string; machineName: string; domain?: string; online: boolean; lastSeenUtc?: string; lastIp?: string; os?: string; agentVersion?: string
   cpuPercent?: number; memoryPercent?: number; worstDiskPercent?: number; loggedOnUsers: string[]; defender?: DefenderStatus
   lastUpdateInstalled?: string; rebootPending: boolean; pendingCommands: number; lastCommand?: CommandView | null
+  /** Agent 1.21+: whether ServerGuard cut this device off the network. */
+  isolation?: IsolationState | null
 }
+export interface IsolationState { isolated: boolean; since?: string | null; by?: string | null; allowed: string[] }
 export type CommandStatus = 'waiting' | 'received' | 'done' | 'failed' | 'no-reply'
 export interface CommandView {
   id: string; type: string; argument?: string; createdBy?: string; createdUtc: string; deliveredUtc?: string; completedUtc?: string

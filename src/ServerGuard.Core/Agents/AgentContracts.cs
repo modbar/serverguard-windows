@@ -80,7 +80,12 @@ public sealed record AgentReport
     public string? TimeZoneId { get; init; }
     /// <summary>Where Windows Time syncs from (w32tm /query /source).</summary>
     public string? TimeSource { get; init; }
+    /// <summary>Whether ServerGuard has cut this device off the network (agent 1.21+; null from older agents).</summary>
+    public IsolationState? Isolation { get; init; }
 }
+
+/// <summary>A device cut off the network by its agent: it can reach only <paramref name="Allowed"/> (the ServerGuard servers, DNS, DHCP).</summary>
+public sealed record IsolationState(bool Isolated, DateTimeOffset? Since, string? By, IReadOnlyList<string> Allowed);
 
 /// <summary>Commands are fixed verbs; the agent never runs arbitrary scripts sent by the server.</summary>
 public static class AgentCommandTypes
@@ -103,11 +108,61 @@ public static class AgentCommandTypes
     public const string CleanDisk = "clean-disk";
     public const string RepairPrinter = "repair-printer";
     public const string RepairNetwork = "repair-network";
+    /// <summary>Remove every active threat Defender found (Remove-MpThreat) and say what is left.</summary>
+    public const string RemoveThreats = "defender-remove-threats";
+    /// <summary>Cut the device off the network except the IPs in the argument (comma-separated, see <see cref="IsolationAllowList"/>).</summary>
+    public const string Isolate = "isolate";
+    /// <summary>Put the firewall back as it was before <see cref="Isolate"/>.</summary>
+    public const string Unisolate = "unisolate";
 
     public static readonly IReadOnlyList<string> Repairs = [RepairSystem, RepairWindowsUpdate, CleanDisk, RepairPrinter, RepairNetwork];
 
     public static readonly IReadOnlySet<string> All = new HashSet<string>(
-        [Restart, Shutdown, Message, DefenderQuickScan, DefenderFullScan, DefenderUpdate, GpUpdate, Inventory, TimeResync, CloseProgram, .. Repairs]);
+        [Restart, Shutdown, Message, DefenderQuickScan, DefenderFullScan, DefenderUpdate, GpUpdate, Inventory, TimeResync, CloseProgram, .. Repairs,
+         RemoveThreats, Isolate, Unisolate]);
+}
+
+/// <summary>Which agent version can take which command (newer verbs are refused for older agents instead of failing on the PC).</summary>
+public static class AgentFeatures
+{
+    public const string MinThreatResponse = "1.21.0";
+
+    private static readonly HashSet<string> ThreatResponse = [AgentCommandTypes.RemoveThreats, AgentCommandTypes.Isolate, AgentCommandTypes.Unisolate];
+
+    public static bool Supports(string? agentVersion, string commandType) =>
+        !ThreatResponse.Contains(commandType) || AtLeast(agentVersion, MinThreatResponse);
+
+    public static bool AtLeast(string? version, string minimum)
+    {
+        if (string.IsNullOrWhiteSpace(version)) return false;
+        var core = version.Split('-', '+')[0];
+        return Version.TryParse(core, out var v) && Version.TryParse(minimum, out var m) && v >= m;
+    }
+}
+
+/// <summary>The addresses an isolated device may still reach, as sent in the <see cref="AgentCommandTypes.Isolate"/> argument.</summary>
+public static class IsolationAllowList
+{
+    public static IReadOnlyList<string> Build(IEnumerable<string?> ips)
+    {
+        var list = new List<string>();
+        foreach (var raw in ips)
+        {
+            if (string.IsNullOrWhiteSpace(raw) || !System.Net.IPAddress.TryParse(raw.Trim(), out var ip)) continue;
+            if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();
+            if (System.Net.IPAddress.IsLoopback(ip) || ip.IsIPv6LinkLocal || ip.Equals(System.Net.IPAddress.Any) || ip.Equals(System.Net.IPAddress.IPv6Any)) continue;
+            var b = ip.GetAddressBytes();
+            if (b.Length == 4 && b[0] == 169 && b[1] == 254) continue;
+            var s = ip.ToString();
+            if (!list.Contains(s, StringComparer.OrdinalIgnoreCase)) list.Add(s);
+        }
+        return list;
+    }
+
+    public static string Encode(IReadOnlyList<string> ips) => string.Join(",", ips);
+
+    public static IReadOnlyList<string> Decode(string? arg) =>
+        Build((arg ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
 }
 
 public sealed record AgentCommand(Guid Id, string Type, string? Argument, DateTimeOffset CreatedUtc, string? CreatedBy);

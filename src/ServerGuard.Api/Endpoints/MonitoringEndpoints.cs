@@ -92,10 +92,38 @@ public static class MonitoringEndpoints
         agents.MapPost("/{id:guid}/commands", async (Guid id, CommandRequest req, HttpContext ctx, AgentRegistry reg, IAuditLog audit) =>
         {
             var user = ctx.User.UserName();
+            if (req.Type == AgentCommandTypes.Isolate) return Results.BadRequest(new { error = "Use the Isolate device button (POST /isolate)." });
             try
             {
                 var cmd = reg.Queue(id, req.Type, req.Argument, user);
                 await audit.AppendAsync(new AuditEvent(user, $"agent.command.{req.Type}", reg.Get(id)?.MachineName, req.Argument, true, AuthEndpoints.Ip(ctx)));
+                return Results.Ok(cmd);
+            }
+            catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
+            catch (KeyNotFoundException) { return Results.NotFound(); }
+        }).RequireAuthorization(Policies.ManageDirectory);
+        // Isolation: the device keeps only the ServerGuard servers (this one on every address, and the standbys); the agent adds its DNS/DHCP.
+        agents.MapPost("/{id:guid}/isolate", async (Guid id, HttpContext ctx, AgentRegistry reg, IAuditLog audit, CancellationToken ct) =>
+        {
+            var user = ctx.User.UserName();
+            var allowed = IsolationAllowList.Build([.. OwnAddresses(), .. await ResolveHostsAsync(reg.Routing.Failover?.Select(f => f.Url) ?? [], ct)]);
+            try
+            {
+                var cmd = reg.Queue(id, AgentCommandTypes.Isolate, IsolationAllowList.Encode(allowed), user);
+                reg.Queue(id, AgentCommandTypes.Message, IsolationMessage, user);
+                await audit.AppendAsync(new AuditEvent(user, "agent.isolate", reg.Get(id)?.MachineName, string.Join(", ", allowed), true, AuthEndpoints.Ip(ctx)), ct);
+                return Results.Ok(cmd);
+            }
+            catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
+            catch (KeyNotFoundException) { return Results.NotFound(); }
+        }).RequireAuthorization(Policies.ManageDirectory);
+        agents.MapPost("/{id:guid}/unisolate", async (Guid id, HttpContext ctx, AgentRegistry reg, IAuditLog audit, CancellationToken ct) =>
+        {
+            var user = ctx.User.UserName();
+            try
+            {
+                var cmd = reg.Queue(id, AgentCommandTypes.Unisolate, null, user);
+                await audit.AppendAsync(new AuditEvent(user, "agent.unisolate", reg.Get(id)?.MachineName, null, true, AuthEndpoints.Ip(ctx)), ct);
                 return Results.Ok(cmd);
             }
             catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
@@ -173,5 +201,26 @@ public static class MonitoringEndpoints
         }).RequireAuthorization(Policies.ViewDashboard);
 
         return api;
+    }
+
+    /// <summary>Shown on the isolated PC (msg.exe, at most 250 characters).</summary>
+    private const string IsolationMessage =
+        "ServerGuard: IT isolated this PC from the network because of a security threat. Do not turn it off. / قسم IT عزل الجهاز ده عن الشبكة بسبب تهديد أمني. ما تقفلوش.";
+
+    private static IEnumerable<string> OwnAddresses() =>
+        System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces()
+            .Where(n => n.OperationalStatus == System.Net.NetworkInformation.OperationalStatus.Up)
+            .SelectMany(n => n.GetIPProperties().UnicastAddresses).Select(u => u.Address.ToString());
+
+    private static async Task<IEnumerable<string>> ResolveHostsAsync(IEnumerable<string> urls, CancellationToken ct)
+    {
+        var ips = new List<string>();
+        foreach (var url in urls)
+        {
+            if (!Uri.TryCreate(url, UriKind.Absolute, out var u)) continue;
+            try { ips.AddRange((await System.Net.Dns.GetHostAddressesAsync(u.Host, ct)).Select(a => a.ToString())); }
+            catch (System.Net.Sockets.SocketException) { }
+        }
+        return ips;
     }
 }

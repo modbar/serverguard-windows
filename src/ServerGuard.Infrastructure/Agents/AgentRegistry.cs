@@ -62,7 +62,7 @@ public sealed record MetricPoint(DateTimeOffset At, double Cpu, double MemoryPer
 public sealed record AgentSummary(
     Guid Id, string MachineName, string? Domain, bool Online, DateTimeOffset? LastSeenUtc, string? LastIp, string? Os, string? AgentVersion,
     double? CpuPercent, double? MemoryPercent, double? WorstDiskPercent, IReadOnlyList<string> LoggedOnUsers, DefenderStatus? Defender,
-    DateTimeOffset? LastUpdateInstalled, bool RebootPending, int PendingCommands, CommandView? LastCommand = null);
+    DateTimeOffset? LastUpdateInstalled, bool RebootPending, int PendingCommands, CommandView? LastCommand = null, IsolationState? Isolation = null);
 
 /// <summary>
 /// Enrolled agents. Kept in memory (200+ agents report every minute) and flushed to agents.json periodically;
@@ -242,7 +242,12 @@ public sealed class AgentRegistry(SecretBox secrets, TimeProvider clock, ILogger
         if (type == AgentCommandTypes.CloseProgram && !CloseProgramArgument.TryParse(argument, out _, out _))
             throw new ArgumentException("Choose the program to close.");
         if (!_agents.TryGetValue(id, out var agent)) throw new KeyNotFoundException("Agent not found.");
-        var cmd = new AgentCommand(Guid.NewGuid(), type, argument?.Trim() is { Length: > 0 } a ? a[..Math.Min(250, a.Length)] : null, clock.GetUtcNow(), actor);
+        if (!AgentFeatures.Supports(agent.Last?.AgentVersion, type))
+            throw new ArgumentException($"Update the agent on this device first (needs {AgentFeatures.MinThreatResponse} or later).");
+        if (type == AgentCommandTypes.Isolate && IsolationAllowList.Decode(argument).Count == 0)
+            throw new ArgumentException("No ServerGuard server address to keep reachable.");
+        var max = type == AgentCommandTypes.Isolate ? 4000 : 250; // the allow list can be long
+        var cmd = new AgentCommand(Guid.NewGuid(), type, argument?.Trim() is { Length: > 0 } a ? a[..Math.Min(max, a.Length)] : null, clock.GetUtcNow(), actor);
         lock (agent) agent.Pending.Add(cmd);
         Flush();
         return cmd;
@@ -301,7 +306,7 @@ public sealed class AgentRegistry(SecretBox secrets, TimeProvider clock, ILogger
             r?.AgentVersion, r?.CpuPercent,
             r is { MemoryTotalBytes: > 0 } ? Math.Round(100.0 * r.MemoryUsedBytes / r.MemoryTotalBytes, 1) : null,
             r?.Disks.Where(d => d.TotalBytes > 0).Select(d => Math.Round(100.0 * (d.TotalBytes - d.FreeBytes) / d.TotalBytes, 1)).DefaultIfEmpty().Max(),
-            r?.LoggedOnUsers ?? [], r?.Defender, r?.LastUpdateInstalled, r?.RebootPending ?? false, a.Pending.Count, LastCommand(a));
+            r?.LoggedOnUsers ?? [], r?.Defender, r?.LastUpdateInstalled, r?.RebootPending ?? false, a.Pending.Count, LastCommand(a), r?.Isolation);
     }
 
     private CommandView? LastCommand(AgentRecord a)
