@@ -9,10 +9,11 @@ import EditIcon from '@mui/icons-material/Edit'
 import DeleteIcon from '@mui/icons-material/Delete'
 import RefreshIcon from '@mui/icons-material/Refresh'
 import {
-  api, type AdGroup, type DeviceView, type FirewallLog, type Me, type NetworkDevice, type PrinterOverview, type SophosSettings, type SophosStatus,
+  api, type DeviceView, type FirewallLog, type Me, type NetworkDevice, type SophosSettings, type SophosStatus,
 } from '../api'
 import { can } from '../perm'
-import { ConfirmDialog, OuSelect, QueryError, fmtDate, useNotify } from '../components/common'
+import { ConfirmDialog, QueryError, fmtDate, useNotify } from '../components/common'
+import { BranchPrinters } from './printers/BranchPrinters'
 
 const kinds = ['switch', 'firewall', 'ups', 'nas', 'printer', 'other']
 
@@ -31,7 +32,7 @@ export function Network({ me }: { me: Me }) {
       </Tabs>
       {tab === 0 && <Devices canEdit={security} />}
       {tab === 1 && security && <Sophos canEdit={domain} />}
-      {tab === 2 && domain && <Printers />}
+      {tab === 2 && domain && <BranchPrinters />}
     </Stack>
   )
 }
@@ -248,95 +249,3 @@ function Sophos({ canEdit }: { canEdit: boolean }) {
   )
 }
 
-// ---------------- printers ----------------
-
-function Printers() {
-  const { t, i18n } = useTranslation()
-  const notify = useNotify()
-  const qc = useQueryClient()
-  const [server, setServer] = useState('')
-  const [serverInput, setServerInput] = useState('')
-  const q = useQuery({ queryKey: ['printers', server], queryFn: () => api.get<PrinterOverview>(`/api/printers${server ? `?server=${encodeURIComponent(server)}` : ''}`) })
-  const groups = useQuery({ queryKey: ['groups'], queryFn: () => api.get<AdGroup[]>('/api/directory/groups') })
-  const [add, setAdd] = useState({ unc: '', target: 'everyone', targetDn: '', default: false })
-  const [drivers, setDrivers] = useState(false)
-  const [confirm, setConfirm] = useState(false)
-  useEffect(() => { if (q.data) setDrivers(q.data.allowServerDrivers) }, [q.data])
-  const refresh = () => qc.invalidateQueries({ queryKey: ['printers'] })
-  const assign = useMutation({
-    mutationFn: () => api.post('/api/printers/assignments', { ...add, targetDn: add.target === 'everyone' ? null : add.targetDn }),
-    onSuccess: () => { setAdd({ ...add, unc: '' }); refresh() }, onError: e => notify(e.message, 'error'),
-  })
-  const remove = useMutation({ mutationFn: (id: string) => api.del(`/api/printers/assignments/${id}`), onSuccess: refresh, onError: e => notify(e.message, 'error') })
-  const deploy = useMutation({
-    mutationFn: () => api.post('/api/printers/deploy', { allowServerDrivers: drivers }),
-    onSuccess: () => { setConfirm(false); notify(t('net.pr.deployed')); refresh() }, onError: e => { setConfirm(false); notify(e.message, 'error') },
-  })
-  if (q.isError) return <QueryError error={q.error} />
-  if (q.isPending) return <LinearProgress />
-  const d = q.data
-  return (
-    <Stack spacing={2}>
-      <Alert severity="info">{t('net.pr.help')}</Alert>
-      <Stack direction="row" spacing={1} alignItems="center">
-        <TextField size="small" label={t('net.pr.server')} placeholder={d.printServer} value={serverInput} onChange={e => setServerInput(e.target.value)} inputProps={{ dir: 'ltr' }} />
-        <Button onClick={() => setServer(serverInput.trim())}>{t('common.refresh')}</Button>
-      </Stack>
-      {d.error && <Alert severity="warning">{d.error}</Alert>}
-      <Card variant="outlined"><CardContent>
-        <Typography variant="h6" gutterBottom>{t('net.pr.shared', { server: d.printServer })}</Typography>
-        <Table size="small">
-          <TableHead><TableRow><TableCell>{t('net.name')}</TableCell><TableCell>UNC</TableCell><TableCell>{t('net.pr.driver')}</TableCell><TableCell>{t('net.pr.location')}</TableCell><TableCell>{t('net.pr.status')}</TableCell></TableRow></TableHead>
-          <TableBody>
-            {d.printers.map(p => (
-              <TableRow key={p.unc} hover sx={{ cursor: 'pointer' }} onClick={() => setAdd({ ...add, unc: p.unc })}>
-                <TableCell>{p.name}</TableCell><TableCell dir="ltr">{p.unc}</TableCell><TableCell>{p.driver}</TableCell><TableCell>{p.location}</TableCell><TableCell>{p.status}</TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-        {d.printers.length === 0 && <Typography color="text.secondary">{t('net.pr.noPrinters')}</Typography>}
-      </CardContent></Card>
-      <Card variant="outlined"><CardContent><Stack spacing={1.5}>
-        <Typography variant="h6">{t('net.pr.assign')}</Typography>
-        <Stack direction={{ xs: 'column', md: 'row' }} spacing={2}>
-          <TextField select label={t('net.pr.printer')} value={add.unc} onChange={e => setAdd({ ...add, unc: e.target.value })} sx={{ minWidth: 240 }}>
-            {d.printers.map(p => <MenuItem key={p.unc} value={p.unc}>{p.unc}</MenuItem>)}
-          </TextField>
-          <TextField select label={t('net.pr.target')} value={add.target} onChange={e => setAdd({ ...add, target: e.target.value, targetDn: '' })} sx={{ minWidth: 160 }}>
-            <MenuItem value="everyone">{t('net.pr.everyone')}</MenuItem><MenuItem value="group">{t('net.pr.group')}</MenuItem><MenuItem value="ou">{t('net.pr.ou')}</MenuItem>
-          </TextField>
-          {add.target === 'group' && (
-            <TextField select label={t('net.pr.group')} value={add.targetDn} onChange={e => setAdd({ ...add, targetDn: e.target.value })} sx={{ minWidth: 220 }}>
-              {(groups.data ?? []).map(g => <MenuItem key={g.distinguishedName} value={g.distinguishedName}>{g.name}</MenuItem>)}
-            </TextField>
-          )}
-          {add.target === 'ou' && <OuSelect value={add.targetDn} onChange={v => setAdd({ ...add, targetDn: v })} label={t('net.pr.ou')} sx={{ minWidth: 240 }} />}
-          <FormControlLabel control={<Checkbox checked={add.default} onChange={e => setAdd({ ...add, default: e.target.checked })} />} label={t('net.pr.default')} />
-          <Button variant="outlined" disabled={!add.unc || add.target !== 'everyone' && !add.targetDn || assign.isPending} onClick={() => assign.mutate()}>{t('common.add')}</Button>
-        </Stack>
-        <Table size="small">
-          <TableHead><TableRow><TableCell>{t('net.pr.printer')}</TableCell><TableCell>{t('net.pr.target')}</TableCell><TableCell>{t('net.pr.default')}</TableCell><TableCell /></TableRow></TableHead>
-          <TableBody>
-            {d.assignments.map(a => (
-              <TableRow key={a.id}>
-                <TableCell dir="ltr">{a.unc}</TableCell>
-                <TableCell>{a.target === 'everyone' ? t('net.pr.everyone') : `${t(`net.pr.${a.target}`)}: ${a.targetName ?? a.targetDn}`}</TableCell>
-                <TableCell>{a.default ? t('common.yes') : ''}</TableCell>
-                <TableCell><IconButton size="small" onClick={() => remove.mutate(a.id)}><DeleteIcon /></IconButton></TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-        <FormControlLabel control={<Checkbox checked={drivers} onChange={e => setDrivers(e.target.checked)} />} label={t('net.pr.drivers')} />
-        <Typography variant="caption" color="text.secondary">{t('net.pr.driversHelp')}</Typography>
-        <Stack direction="row" spacing={2} alignItems="center">
-          <Button variant="contained" disabled={deploy.isPending} onClick={() => setConfirm(true)}>{t('net.pr.deploy')}</Button>
-          {d.deployedUtc && <Typography variant="body2" color="text.secondary">{t('net.pr.lastDeploy', { at: fmtDate(d.deployedUtc, i18n.language) })}</Typography>}
-        </Stack>
-      </Stack></CardContent></Card>
-      <ConfirmDialog open={confirm} title={t('net.pr.deploy')} text={t('net.pr.deployConfirm')} busy={deploy.isPending}
-        onConfirm={() => deploy.mutate()} onClose={() => setConfirm(false)} />
-    </Stack>
-  )
-}

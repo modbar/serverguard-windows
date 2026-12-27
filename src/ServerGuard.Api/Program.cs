@@ -73,6 +73,7 @@ builder.Services.AddSingleton<ServerGuard.Api.Operations.OperationTracker>();
 builder.Services.AddHostedService<ServerGuard.Api.Backup.BackupScheduler>();
 builder.Services.AddSingleton<ServerGuard.Api.Monitoring.ServerMetrics>();
 builder.Services.AddHostedService<ServerGuard.Api.Monitoring.MonitoringService>();
+builder.Services.AddHostedService<ServerGuard.Api.Monitoring.LiveDeviceWatcher>();
 builder.Services.AddHostedService<ServerGuard.Api.Endpoints.RestoreTestScheduler>();
 builder.Services.AddAgentRateLimits();
 builder.Services.AddSingleton(sp => new ServerGuard.Core.Security.ThreatDetector(
@@ -168,6 +169,7 @@ api.MapBackupEndpoints();
 api.MapGroupPolicyEndpoints();
 api.MapFileEndpoints();
 api.MapMonitoringEndpoints();
+api.MapLiveEndpoints();
 api.MapSecurityEndpoints();
 api.MapCloudEndpoints();
 api.MapRecoveryEndpoints();

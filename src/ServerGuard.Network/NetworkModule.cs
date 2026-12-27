@@ -3,10 +3,12 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
+using ServerGuard.Core.Agents;
 using ServerGuard.Core.Auditing;
 using ServerGuard.Core.Directory;
 using ServerGuard.Core.Execution;
 using ServerGuard.Core.Security;
+using ServerGuard.Infrastructure.Agents;
 using ServerGuard.Network.Certificates;
 using ServerGuard.Network.Printers;
 using ServerGuard.Network.Snmp;
@@ -24,6 +26,7 @@ public static class NetworkModule
         services.AddHostedService<NetworkPoller>();
         services.AddSingleton<SophosService>();
         services.AddHostedService<SophosWorker>();
+        services.AddSingleton<IPrinterBranches, JoinPrinterBranches>();
         services.AddSingleton<PrinterService>();
         services.AddSingleton<CertificateService>();
         services.AddHostedService<CertificateWatcher>();
@@ -48,6 +51,7 @@ public static class NetworkModule
 
     public sealed record ServerBody(string? Server);
     public sealed record DeployPrintersBody(bool AllowServerDrivers);
+    public sealed record RefreshPrintersBody(Guid? BranchId);
     public sealed record CaBody(string Name);
 
     public static IEndpointRouteBuilder MapServerGuardNetwork(this IEndpointRouteBuilder app)
@@ -113,8 +117,40 @@ public static class NetworkModule
         pr.MapPost("/deploy", (DeployPrintersBody b, HttpContext ctx, PrinterService s, IAuditLog audit, CancellationToken ct) => Guarded(async () =>
         {
             var r = await s.DeployAsync(b.AllowServerDrivers, ct);
-            await Audit(audit, ctx, "printers.deploy", PrinterService.GpoName, $"{r.Assignments.Count} assignment(s); serverDrivers={b.AllowServerDrivers}");
+            await Audit(audit, ctx, "printers.deploy", PrinterService.GpoName, $"{r.Assignments.Count} assignment(s); drivers={b.AllowServerDrivers}");
             return Results.Ok(r);
+        }));
+        pr.MapGet("/drivers", (PrinterService s, CancellationToken ct) => Guarded(async () => Results.Ok(await s.DriversAsync(ct))));
+        pr.MapPost("/", (CreatePrinterRequest req, HttpContext ctx, PrinterService s, IAuditLog audit, CancellationToken ct) => Guarded(async () =>
+        {
+            var rec = await s.CreateAsync(req, ct);
+            if (!string.IsNullOrWhiteSpace(req.InfPath)) await Audit(audit, ctx, "printers.driver.install", req.Driver, req.InfPath);
+            await Audit(audit, ctx, "printers.create", rec.Unc, $"{req.Host}; driver={req.Driver}; branch={rec.BranchId?.ToString() ?? "general"}");
+            return Results.Ok(rec);
+        }));
+        pr.MapPost("/register", (RegisterPrinterRequest req, HttpContext ctx, PrinterService s, IAuditLog audit, CancellationToken ct) => Guarded(async () =>
+        {
+            var rec = await s.RegisterAsync(req, ct);
+            await Audit(audit, ctx, "printers.register", rec.Unc, $"branch={rec.BranchId?.ToString() ?? "general"}");
+            return Results.Ok(rec);
+        }));
+        pr.MapDelete("/{id:guid}", (Guid id, bool? fromServer, HttpContext ctx, PrinterService s, IAuditLog audit, CancellationToken ct) => Guarded(async () =>
+        {
+            if (!await s.DeleteAsync(id, fromServer == true, ct)) return Results.NotFound();
+            await Audit(audit, ctx, "printers.delete", id.ToString(), $"fromServer={fromServer == true}");
+            return Results.Ok();
+        }));
+        pr.MapPost("/refresh", (RefreshPrintersBody b, HttpContext ctx, IPrinterBranches branches, AgentRegistry agents, IAuditLog audit) => Guarded(async () =>
+        {
+            var machines = b.BranchId is { } id ? branches.Machines(id).ToHashSet(StringComparer.OrdinalIgnoreCase) : null;
+            int queued = 0, failed = 0;
+            foreach (var a in agents.List().Where(a => a.Online && (machines is null || machines.Contains(a.MachineName))))
+            {
+                try { agents.Queue(a.Id, AgentCommandTypes.GpUpdate, null, Actor(ctx)); queued++; }
+                catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or KeyNotFoundException) { failed++; }
+            }
+            await Audit(audit, ctx, "printers.refresh", b.BranchId?.ToString() ?? "all", $"queued={queued}; failed={failed}");
+            return Results.Ok(new { queued, failed });
         }));
 
         // ---------- certificates ----------

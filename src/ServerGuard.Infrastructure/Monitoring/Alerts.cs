@@ -16,7 +16,7 @@ public sealed record Alert(
 /// Open/resolved alerts keyed by condition (e.g. "disk:PC01:C"). Raising an already-open alert only bumps its
 /// counter, so a condition notifies once until it resolves.
 /// </summary>
-public sealed class AlertService(Notifier notifier, TimeProvider clock, ILogger<AlertService> logger)
+public sealed class AlertService(Notifier notifier, TimeProvider clock, ILogger<AlertService> logger, LiveFeed? live = null)
 {
     private readonly string _file = JsonFile.PathOf("monitoring", "alerts.json");
     private readonly Lock _gate = new();
@@ -54,6 +54,7 @@ public sealed class AlertService(Notifier notifier, TimeProvider clock, ILogger<
         {
             logger.Log(severity == Severity.Critical ? LogLevel.Error : LogLevel.Warning, "ALERT {Severity} {Title}: {Detail}", severity, title, detail);
             _ = notifier.NotifyAsync(created);
+            live?.Publish(LiveEvents.FromAlert(created, resolved: false));
         }
     }
 
@@ -65,6 +66,7 @@ public sealed class AlertService(Notifier notifier, TimeProvider clock, ILogger<
             if (i < 0) return;
             All[i] = All[i] with { ResolvedUtc = clock.GetUtcNow() };
             Save();
+            live?.Publish(LiveEvents.FromAlert(All[i], resolved: true));
         }
     }
 
@@ -78,6 +80,7 @@ public sealed class AlertService(Notifier notifier, TimeProvider clock, ILogger<
                 if (All[i].Open && All[i].Key.StartsWith(prefix, StringComparison.Ordinal) && !stillActive.Contains(All[i].Key))
                 {
                     All[i] = All[i] with { ResolvedUtc = clock.GetUtcNow() };
+                    live?.Publish(LiveEvents.FromAlert(All[i], resolved: true));
                     changed = true;
                 }
             if (changed) Save();

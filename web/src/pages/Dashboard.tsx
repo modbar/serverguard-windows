@@ -17,7 +17,8 @@ import DoneIcon from '@mui/icons-material/DoneAll'
 import CheckCircleIcon from '@mui/icons-material/CheckCircle'
 import ReportIcon from '@mui/icons-material/ReportProblem'
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip as ChartTooltip, XAxis, YAxis } from 'recharts'
-import { api, formatBytes, type Alert as AlertT, type DashboardData, type SystemInfo } from '../api'
+import { api, formatBytes, type Alert as AlertT, type DashboardData, type Me, type SystemInfo } from '../api'
+import { LiveConsole } from './dashboard/LiveConsole'
 import { fmtDate, useNotify } from '../components/common'
 
 type Tone = 'success' | 'warning' | 'error' | 'info'
@@ -41,7 +42,7 @@ function problemsOf(d: DashboardData, t: TFunction): Problem[] {
   return out
 }
 
-export function Dashboard() {
+export function Dashboard({ me }: { me: Me }) {
   const { t, i18n } = useTranslation()
   const theme = useTheme()
   const info = useQuery({ queryKey: ['system-info'], queryFn: () => api.get<SystemInfo>('/api/system/info'), refetchInterval: 60_000 })
@@ -98,6 +99,8 @@ export function Dashboard() {
           sub={d && `${d.alerts.critical} ${t('dash.sev.critical')} · ${d.alerts.warning} ${t('dash.sev.warning')} · ${d.alerts.info} ${t('dash.sev.info')}`}
           tone={!d ? undefined : d.alerts.critical ? 'error' : d.alerts.warning ? 'warning' : 'success'} />
       </Grid>
+
+      <LiveConsole roles={me.roles} />
 
       <Grid container spacing={2}>
         <Grid size={{ xs: 12, lg: 7 }}>

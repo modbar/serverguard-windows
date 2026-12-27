@@ -48,9 +48,15 @@ internal sealed class FakeTelegram : ITelegramApi
         }
     }
 
-    public Task EditAsync(string token, long chatId, long messageId, string text, CancellationToken ct)
+    public List<IReadOnlyList<IReadOnlyList<TgButton>>?> EditedButtons { get; } = [];
+
+    public Task EditAsync(string token, long chatId, long messageId, string text, IReadOnlyList<IReadOnlyList<TgButton>>? buttons, CancellationToken ct)
     {
-        lock (_gate) Edited.Add((chatId, messageId, text));
+        lock (_gate)
+        {
+            Edited.Add((chatId, messageId, text));
+            EditedButtons.Add(buttons);
+        }
         return Task.CompletedTask;
     }
 

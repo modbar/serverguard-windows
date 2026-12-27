@@ -16,9 +16,10 @@ namespace ServerGuard.ChatApprovals;
 /// <param name="TeamsUrl">Teams Workflows/incoming-webhook URL (stored encrypted, shown masked).</param>
 /// <param name="PublicUrl">How people reach ServerGuard (https://server:8443): used for the "Open" buttons.</param>
 /// <param name="LinkDays">A Telegram link stops working this many days after the approver last opened ServerGuard.</param>
+/// <param name="ThreatButtons">Threat alerts go to linked admins with buttons to act on them (remove, scan, isolate, block).</param>
 public sealed record ChatApprovalSettings(
     bool Telegram = false, bool RequireCode = true, bool Teams = false, string? TeamsUrl = null, string? PublicUrl = null,
-    int LinkDays = 30, bool NotifyRequester = true);
+    int LinkDays = 30, bool NotifyRequester = true, bool ThreatButtons = true);
 
 public sealed class ChatLink
 {
@@ -43,7 +44,8 @@ public sealed record ChatSent(long ChatId, long MessageId);
 public sealed class ChatApprovalService(
     ApprovalService approvals, Notifier notifier, SecretBox secrets, IMfaStore mfa, IAuditLog audit,
     ITelegramApi telegram, ITeamsApi teams, TimeProvider clock, ILogger<ChatApprovalService> logger,
-    Func<Approval, bool, string, IReadOnlyList<string>, string?, CancellationToken, Task>? decideElevation = null)
+    Func<Approval, bool, string, IReadOnlyList<string>, string?, CancellationToken, Task>? decideElevation = null,
+    AlertService? alerts = null, IThreatActions? threats = null)
 {
     public const string Masked = "********";
     private const int MaxCodeFailures = 5;
@@ -54,6 +56,7 @@ public sealed class ChatApprovalService(
         public Dictionary<Guid, List<ChatSent>> Sent { get; set; } = [];
         public List<Guid> TeamsPosted { get; set; } = [];
         public List<Guid> Finished { get; set; } = [];
+        public List<ThreatCard> Threats { get; set; } = [];
     }
 
     private readonly string _settingsFile = JsonFile.PathOf("chat", "settings.json");
@@ -62,8 +65,11 @@ public sealed class ChatApprovalService(
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly Lock _memory = new();
     private readonly Dictionary<string, (string User, List<string> Roles, DateTimeOffset Expires)> _codes = [];
-    private readonly Dictionary<long, (Guid Approval, DateTimeOffset Expires)> _awaiting = [];
+    /// <summary>Waiting for an authenticator code: an approval (Threat null) or a threat action on a card (Threat = its code).</summary>
+    private readonly Dictionary<long, (Guid Id, string? Threat, DateTimeOffset Expires)> _awaiting = [];
     private readonly Dictionary<long, (int Count, DateTimeOffset Since)> _failures = [];
+    /// <summary>The last authenticator time step each user spent on a threat action: a code works once.</summary>
+    private readonly Dictionary<string, long> _usedSteps = new(StringComparer.OrdinalIgnoreCase);
     private string? _botName;
 
     // ---------------- settings ----------------
@@ -167,8 +173,11 @@ public sealed class ChatApprovalService(
         try
         {
             var links = Links();
-            if (links.RemoveAll(l => ApprovalService.SameUser(l.User, user)) == 0) return false;
+            var gone = links.Where(l => ApprovalService.SameUser(l.User, user)).Select(l => l.TelegramId).ToList();
+            if (gone.Count == 0) return false;
+            links.RemoveAll(l => ApprovalService.SameUser(l.User, user));
             SaveLinks(links);
+            lock (_memory) foreach (var id in gone) _awaiting.Remove(id);
             return true;
         }
         finally { _gate.Release(); }
@@ -285,7 +294,7 @@ public sealed class ChatApprovalService(
                     if (token is not null && st.Sent.TryGetValue(id, out var msgs))
                         foreach (var m in msgs)
                         {
-                            try { await telegram.EditAsync(token, m.ChatId, m.MessageId, RequestText(a) + "\n\n" + Outcome(a), ct); }
+                            try { await telegram.EditAsync(token, m.ChatId, m.MessageId, RequestText(a) + "\n\n" + Outcome(a), null, ct); }
                             catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException) { logger.LogDebug(ex, "Telegram edit failed"); }
                         }
                     if (token is not null && s.NotifyRequester && a.Status is ApprovalStatus.Approved or ApprovalStatus.Rejected
@@ -308,6 +317,7 @@ public sealed class ChatApprovalService(
                 st.Finished.Add(id);
                 changed = true;
             }
+            if (await SyncThreatsAsync(st, s, token, teamsUrl, links, ct)) changed = true;
             if (st.Finished.Count > 1000) st.Finished.RemoveRange(0, st.Finished.Count - 1000);
             if (changed) JsonFile.Save(_stateFile, st);
         }
@@ -366,6 +376,11 @@ public sealed class ChatApprovalService(
                 await telegram.AnswerAsync(token, cbId, link is null ? "This Telegram account is not linked to ServerGuard." : "Your link expired: open ServerGuard once to renew it.", ct);
                 return;
             }
+            if (data.StartsWith("t:", StringComparison.Ordinal))
+            {
+                await ThreatPressAsync(token, s, link, cbId, data, ct);
+                return;
+            }
             if (data.Length != 34 || data[1] != ':' || !Guid.TryParseExact(data[2..], "N", out var id) || data[0] is not ('a' or 'r'))
             {
                 await telegram.AnswerAsync(token, cbId, null, ct);
@@ -386,7 +401,7 @@ public sealed class ChatApprovalService(
                 await telegram.AnswerAsync(token, cbId, "Too many wrong codes. Try again in 15 minutes.", ct);
                 return;
             }
-            lock (_memory) _awaiting[from.Id] = (id, clock.GetUtcNow().AddMinutes(3));
+            lock (_memory) _awaiting[from.Id] = (id, null, clock.GetUtcNow().AddMinutes(3));
             await telegram.AnswerAsync(token, cbId, null, ct);
             await telegram.SendAsync(token, from.Id, "🔑 ابعت الكود (6 أرقام) من تطبيق التحقق بتاع ServerGuard عشان توافق.\nSend the 6-digit code from your ServerGuard authenticator app to approve.", null, ct);
             return;
@@ -408,7 +423,7 @@ public sealed class ChatApprovalService(
         }
         if (text.Length == 6 && text.All(char.IsAsciiDigit) && link is not null)
         {
-            (Guid Approval, DateTimeOffset Expires) wait;
+            (Guid Id, string? Threat, DateTimeOffset Expires) wait;
             lock (_memory)
             {
                 if (!_awaiting.TryGetValue(from.Id, out wait) || wait.Expires < clock.GetUtcNow())
@@ -428,15 +443,31 @@ public sealed class ChatApprovalService(
                 return;
             }
             var record = await mfa.GetAsync(link.User, ct);
+            if (wait.Threat is not null && record is { Confirmed: true } && Step(record.Secret, text, clock.GetUtcNow()) is { } step)
+            {
+                bool reused;
+                lock (_memory) reused = _usedSteps.TryGetValue(link.User, out var last) && step <= last;
+                if (reused)
+                {
+                    await telegram.SendAsync(token, from.Id, "⏳ الكود ده اتستخدم قبل كده: استنى الكود الجاي.\nThis code was already used: wait for the next one.", null, ct);
+                    return;
+                }
+                lock (_memory) _usedSteps[link.User] = step;
+            }
             if (record is not { Confirmed: true } || !Totp.Verify(record.Secret, text, clock.GetUtcNow()))
             {
                 Failed(from.Id);
-                await audit.AppendAsync(new AuditEvent(link.User, "approval.telegram.code", wait.Approval.ToString(), "wrong code", false, $"telegram:{from.Id}"));
+                await audit.AppendAsync(new AuditEvent(link.User, wait.Threat is null ? "approval.telegram.code" : "threat.telegram.code", wait.Id.ToString(), "wrong code", false, $"telegram:{from.Id}"));
                 await telegram.SendAsync(token, from.Id, record is null ? "You have no authenticator set up in ServerGuard." : "❌ الكود غلط. / Wrong code.", null, ct);
                 return;
             }
             lock (_memory) _awaiting.Remove(from.Id);
-            await telegram.SendAsync(token, from.Id, await DecideAsync(link, wait.Approval, true, ct), null, ct);
+            if (wait.Threat is { } threatCode)
+            {
+                await RunThreatAsync(token, s, link, wait.Id, threatCode, ct);
+                return;
+            }
+            await telegram.SendAsync(token, from.Id, await DecideAsync(link, wait.Id, true, ct), null, ct);
             return;
         }
         await telegram.SendAsync(token, from.Id, link is null
@@ -467,6 +498,7 @@ public sealed class ChatApprovalService(
         {
             var links = Links();
             links.RemoveAll(l => l.TelegramId == from.Id || ApprovalService.SameUser(l.User, entry.User));
+            lock (_memory) _awaiting.Remove(from.Id); // a code asked for under the old link must not run under the new one
             var now = clock.GetUtcNow();
             links.Add(new ChatLink { User = entry.User, Roles = entry.Roles, TelegramId = from.Id, TelegramName = from.Display, LinkedUtc = now, RefreshedUtc = now });
             SaveLinks(links);
@@ -501,6 +533,217 @@ public sealed class ChatApprovalService(
         {
             return ex.Message;
         }
+    }
+
+    // ---------------- threat cards ----------------
+
+    private static readonly TimeSpan ThreatWindow = TimeSpan.FromHours(24);
+    /// <summary>Isolate, release and block use the roles of the last ServerGuard visit: they must be this fresh.</summary>
+    private static readonly TimeSpan ThreatRolesWindow = TimeSpan.FromDays(7);
+
+    /// <summary>The authenticator time step (30 s) this code belongs to, if it matches now or one step either side.</summary>
+    private static long? Step(byte[] secret, string code, DateTimeOffset now)
+    {
+        for (var off = -1; off <= 1; off++)
+        {
+            var t = now.AddSeconds(30 * off);
+            if (Totp.Compute(secret, t) == code) return t.ToUnixTimeSeconds() / 30;
+        }
+        return null;
+    }
+
+    /// <summary>Why this person may not run this action now, or null.</summary>
+    private string? Refused(ChatLink link, string code)
+    {
+        if (!threats!.CanAct(link.Roles, code)) return "Your ServerGuard roles do not allow this.";
+        if (threats.NeedsCode(code) && clock.GetUtcNow() - link.RefreshedUtc > ThreatRolesWindow)
+            return "Open ServerGuard once (your roles are more than 7 days old), then try again. / افتح ServerGuard مرة الأول.";
+        return null;
+    }
+
+    public static string ThreatText(Alert a) =>
+        $"🚨 {a.Title}" + (a.Detail is { Length: > 0 } d ? $"\n{(d.Length > 600 ? d[..600] + "…" : d)}" : "") + $"\n{Local(a.RaisedUtc)}";
+
+    private static string CardText(ThreatCard c) =>
+        c.Text + (c.Done.Count > 0 ? "\n\n" + string.Join("\n", c.Done) : "") + (c.Closed is { } x ? "\n\n" + x : "");
+
+    private string? ThreatUrl(ChatApprovalSettings s, Alert a) => s.PublicUrl is { } p && threats?.OpenPath(a) is { } path ? p + path : null;
+
+    /// <summary>The buttons this person may use on this card (none once it is closed).</summary>
+    private List<IReadOnlyList<TgButton>>? CardButtons(ThreatCard c, Alert? a, ChatLink? l, ChatApprovalSettings s)
+    {
+        if (c.Closed is not null || a is null || threats is null) return null;
+        var rows = new List<IReadOnlyList<TgButton>>();
+        var mine = threats.Buttons(a, c.Target).Where(b => l is not null && threats.CanAct(l.Roles, b.Code)).Select(b => new TgButton(b.Text, Data: $"t:{b.Code}:{c.Id:N}")).ToList();
+        if (mine.Count > 0) rows.Add(mine);
+        if (ThreatUrl(s, a) is { } url) rows.Add([new TgButton("🔗 افتح / Open", Url: url)]);
+        return rows;
+    }
+
+    public static JsonObject ThreatTeamsCard(Alert a, string? openUrl)
+    {
+        var card = new JsonObject
+        {
+            ["$schema"] = "http://adaptivecards.io/schemas/adaptive-card.json", ["type"] = "AdaptiveCard", ["version"] = "1.4",
+            ["body"] = new JsonArray { new JsonObject { ["type"] = "TextBlock", ["wrap"] = true, ["text"] = ThreatText(a) } },
+        };
+        if (openUrl is not null)
+            card["actions"] = new JsonArray { new JsonObject { ["type"] = "Action.OpenUrl", ["title"] = "Open in ServerGuard", ["url"] = openUrl } };
+        return new JsonObject
+        {
+            ["type"] = "message",
+            ["attachments"] = new JsonArray { new JsonObject { ["contentType"] = "application/vnd.microsoft.card.adaptive", ["content"] = card } },
+        };
+    }
+
+    /// <summary>Sends a card for each new threat alert, and closes cards whose alert resolved or whose 24 hours passed. Runs under the gate.</summary>
+    private async Task<bool> SyncThreatsAsync(State st, ChatApprovalSettings s, string? token, string? teamsUrl, List<ChatLink> links, CancellationToken ct)
+    {
+        if (alerts is null || threats is null) return false;
+        var changed = false;
+        var now = clock.GetUtcNow();
+        var all = alerts.List(openOnly: false);
+        if (s.ThreatButtons)
+            foreach (var a in all.Where(a => a.Open && now - a.RaisedUtc < ThreatWindow))
+            {
+                if (st.Threats.Any(c => c.Key == a.Key && c.RaisedUtc == a.RaisedUtc)) continue;
+                var target = threats.Target(a);
+                var buttons = target is null ? [] : threats.Buttons(a, target);
+                if (buttons.Count == 0) continue;
+                var card = new ThreatCard { Id = Guid.NewGuid(), Key = a.Key, RaisedUtc = a.RaisedUtc, SentUtc = now, Target = target, Text = ThreatText(a) };
+                st.Threats.Add(card);
+                changed = true;
+                if (token is not null)
+                    foreach (var l in links.Where(l => Active(l, s) && buttons.Any(b => threats.CanAct(l.Roles, b.Code))))
+                    {
+                        try { card.Messages.Add(new ChatSent(l.TelegramId, await telegram.SendAsync(token, l.TelegramId, card.Text, CardButtons(card, a, l, s), ct))); }
+                        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException) { logger.LogWarning(ex, "Telegram threat card to {User} failed", l.User); }
+                    }
+                if (teamsUrl is not null)
+                {
+                    try { await teams.PostAsync(teamsUrl, ThreatTeamsCard(a, ThreatUrl(s, a)), ct); }
+                    catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException) { logger.LogWarning(ex, "Teams threat card failed"); }
+                }
+            }
+        foreach (var c in st.Threats.Where(c => c.Closed is null))
+        {
+            var a = all.FirstOrDefault(x => x.Key == c.Key && x.RaisedUtc == c.RaisedUtc);
+            var why = a is not { Open: true } ? "✅ اتحل / Resolved"
+                : now - c.SentUtc >= ThreatWindow ? "⌛ الزراير خلصت مدتها (24 ساعة) / Buttons expired after 24 hours: use ServerGuard" : null;
+            if (why is null) continue;
+            c.Closed = why;
+            c.ClosedUtc = now;
+            changed = true;
+            await EditCardAsync(token, c, a, s, links, ct);
+        }
+        if (st.Threats.RemoveAll(c => c.ClosedUtc is { } t && now - t > TimeSpan.FromDays(7)) > 0) changed = true;
+        return changed;
+    }
+
+    private async Task EditCardAsync(string? token, ThreatCard c, Alert? a, ChatApprovalSettings s, List<ChatLink> links, CancellationToken ct)
+    {
+        if (token is null) return;
+        foreach (var m in c.Messages)
+        {
+            try { await telegram.EditAsync(token, m.ChatId, m.MessageId, CardText(c), CardButtons(c, a, links.FirstOrDefault(l => l.TelegramId == m.ChatId), s), ct); }
+            catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException) { logger.LogDebug(ex, "Telegram threat card edit failed"); }
+        }
+    }
+
+    /// <summary>The card and its open alert, or why the press no longer works. A follow-up (release isolation) still works after the card closed.</summary>
+    private async Task<(ThreatCard? Card, Alert? Alert, string? Error)> FindThreatAsync(Guid cardId, string code, CancellationToken ct)
+    {
+        const string gone = "This alert is no longer open (resolved, or its buttons expired after 24 hours). / التنبيه ده خلص.";
+        await _gate.WaitAsync(ct);
+        try
+        {
+            var card = (JsonFile.Load<State>(_stateFile) ?? new State()).Threats.FirstOrDefault(c => c.Id == cardId);
+            var alert = card is null ? null : alerts!.List(openOnly: false).FirstOrDefault(a => a.Key == card.Key && a.RaisedUtc == card.RaisedUtc);
+            if (card is null || alert is null) return (null, null, gone);
+            if (card.FollowUps.Contains(code)) return (card, alert, null);
+            if (card.Closed is not null || !alert.Open || clock.GetUtcNow() - card.SentUtc >= ThreatWindow) return (null, null, gone);
+            if (!threats!.Buttons(alert, card.Target).Any(b => b.Code == code)) return (null, null, "This action is not offered for this alert.");
+            return (card, alert, null);
+        }
+        finally { _gate.Release(); }
+    }
+
+    private async Task ThreatPressAsync(string token, ChatApprovalSettings s, ChatLink link, string cbId, string data, CancellationToken ct)
+    {
+        var parts = data.Split(':');
+        if (threats is null || alerts is null || parts.Length != 3 || !Guid.TryParseExact(parts[2], "N", out var cardId))
+        {
+            await telegram.AnswerAsync(token, cbId, null, ct);
+            return;
+        }
+        var code = parts[1];
+        if (Refused(link, code) is { } no)
+        {
+            await telegram.AnswerAsync(token, cbId, no, ct);
+            return;
+        }
+        var (_, _, error) = await FindThreatAsync(cardId, code, ct);
+        if (error is not null)
+        {
+            await telegram.AnswerAsync(token, cbId, error, ct);
+            return;
+        }
+        if (threats.NeedsCode(code) && s.RequireCode)
+        {
+            if (Blocked(link.TelegramId))
+            {
+                await telegram.AnswerAsync(token, cbId, "Too many wrong codes. Try again in 15 minutes.", ct);
+                return;
+            }
+            lock (_memory) _awaiting[link.TelegramId] = (cardId, code, clock.GetUtcNow().AddMinutes(3));
+            await telegram.AnswerAsync(token, cbId, null, ct);
+            await telegram.SendAsync(token, link.TelegramId, "🔑 ابعت الكود (6 أرقام) من تطبيق التحقق بتاع ServerGuard عشان تكمّل.\nSend the 6-digit code from your ServerGuard authenticator app to go ahead.", null, ct);
+            return;
+        }
+        await telegram.AnswerAsync(token, cbId, "⏳", ct);
+        await RunThreatAsync(token, s, link, cardId, code, ct);
+    }
+
+    private async Task RunThreatAsync(string token, ChatApprovalSettings s, ChatLink link, Guid cardId, string code, CancellationToken ct)
+    {
+        var (card, alert, error) = await FindThreatAsync(cardId, code, ct);
+        if (error is not null || alert is null || card is null)
+        {
+            await telegram.SendAsync(token, link.TelegramId, error ?? "?", null, ct);
+            return;
+        }
+        // Checked again here: roles or the link may have changed while the code was awaited.
+        if (Refused(link, code) is { } no)
+        {
+            await telegram.SendAsync(token, link.TelegramId, no, null, ct);
+            return;
+        }
+        ThreatResult result;
+        try { result = await threats!.RunAsync(alert, card.Target, code, link.User, link.TelegramId, ct); }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or KeyNotFoundException or UnauthorizedAccessException or IOException)
+        {
+            result = new ThreatResult(false, "❌ " + ex.Message);
+        }
+        if (!result.Ok)
+        {
+            await telegram.SendAsync(token, link.TelegramId, result.Text, null, ct);
+            return;
+        }
+        await _gate.WaitAsync(ct);
+        try
+        {
+            var st = JsonFile.Load<State>(_stateFile) ?? new State();
+            if (st.Threats.FirstOrDefault(x => x.Id == cardId) is { } c)
+            {
+                c.Done.Add($"{result.Text} — {link.User} {Local(clock.GetUtcNow())}");
+                foreach (var f in result.FollowUp ?? []) if (!c.FollowUps.Contains(f.Code)) c.FollowUps.Add(f.Code);
+                JsonFile.Save(_stateFile, st);
+                await EditCardAsync(token, c, alert, s, Links(), ct);
+            }
+        }
+        finally { _gate.Release(); }
+        if (result.FollowUp is { Count: > 0 } follow)
+            await telegram.SendAsync(token, link.TelegramId, result.Text, [[.. follow.Select(b => new TgButton(b.Text, Data: $"t:{b.Code}:{cardId:N}"))]], ct);
     }
 
     /// <summary>Sends a test card to Teams and a test message to the signed-in user's Telegram.</summary>

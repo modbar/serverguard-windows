@@ -92,6 +92,7 @@ export function ChatSettingsCard() {
       <FormControlLabel control={<Switch checked={v.requireCode} onChange={e => set('requireCode', e.target.checked)} />} label={t('chat.requireCode')} />
       {!v.requireCode && <Alert severity="warning">{t('chat.noCodeWarn')}</Alert>}
       <FormControlLabel control={<Switch checked={v.notifyRequester} onChange={e => set('notifyRequester', e.target.checked)} />} label={t('chat.notifyRequester')} />
+      <FormControlLabel control={<Switch checked={v.threatButtons ?? true} onChange={e => set('threatButtons', e.target.checked)} />} label={t('chat.threatButtons')} />
       <TextField size="small" type="number" label={t('chat.linkDays')} value={v.linkDays} onChange={e => set('linkDays', e.target.value)}
         helperText={t('chat.linkDaysHelp')} sx={{ maxWidth: 320 }} />
 

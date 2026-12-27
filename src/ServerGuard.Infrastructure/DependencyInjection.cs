@@ -23,7 +23,9 @@ public static class DependencyInjection
         // Audit log + activity live in the embedded database (created lazily, after DataDirectory is configured below).
         services.AddSingleton(_ => new Storage.SgDatabase());
         services.AddSingleton<SqliteAuditLog>();
-        services.AddSingleton<IAuditLog>(sp => new ForwardingAuditLog(sp.GetRequiredService<SqliteAuditLog>(), sp.GetRequiredService<Monitoring.Notifier>()));
+        services.AddSingleton(sp => new Monitoring.LiveFeed(sp.GetRequiredService<TimeProvider>()));
+        services.AddSingleton<IAuditLog>(sp => new LiveAuditLog(
+            new ForwardingAuditLog(sp.GetRequiredService<SqliteAuditLog>(), sp.GetRequiredService<Monitoring.Notifier>()), sp.GetRequiredService<Monitoring.LiveFeed>()));
         services.Configure<MfaStoreOptions>(config.GetSection("ServerGuard:Mfa"));
         if (OperatingSystem.IsWindows())
             services.AddSingleton<IMachineKeyProtector, DpapiMachineKeyProtector>();

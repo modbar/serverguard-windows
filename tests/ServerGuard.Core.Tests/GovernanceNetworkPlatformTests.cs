@@ -262,13 +262,14 @@ public class SophosPrintersCertificatesTests
             new PrinterAssignment(Guid.NewGuid(), @"\\PRN01\Floor2", PrinterTargets.Ou, "OU=Floor2,DC=c,DC=l", null, null, false),
             new PrinterAssignment(Guid.NewGuid(), @"\\PRN01\All", PrinterTargets.Everyone, null, null, null, false),
         };
-        var xml = XDocument.Parse(PrinterService.PrintersXml(a, "CONTOSO", new DateTime(2026, 1, 1)));
+        var xml = XDocument.Parse(PrinterService.PrintersXml(a, _ => null, _ => null, "CONTOSO", new DateTime(2026, 1, 1)));
         var printers = xml.Root!.Elements("SharedPrinter").ToList();
-        Assert.Equal(3, printers.Count);
+        Assert.Equal(4, printers.Count); // the default assignment adds a default item before its main item
         Assert.Equal("S-1-5-21-1-2-3-1111", printers[0].Descendants("FilterGroup").Single().Attribute("sid")!.Value);
         Assert.Equal("1", printers[0].Element("Properties")!.Attribute("default")!.Value);
-        Assert.Equal("OU=Floor2,DC=c,DC=l", printers[1].Descendants("FilterOrgUnit").Single().Attribute("name")!.Value);
-        Assert.Null(printers[2].Element("Filters"));
+        Assert.Equal("0", printers[1].Element("Properties")!.Attribute("default")!.Value);
+        Assert.Equal("OU=Floor2,DC=c,DC=l", printers[2].Descendants("FilterOrgUnit").Single().Attribute("name")!.Value);
+        Assert.Null(printers[3].Element("Filters"));
     }
 
     [Fact]

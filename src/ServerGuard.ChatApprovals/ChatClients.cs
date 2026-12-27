@@ -19,7 +19,8 @@ public interface ITelegramApi
 {
     Task<IReadOnlyList<TgUpdate>> GetUpdatesAsync(string token, long offset, int timeoutSeconds, CancellationToken ct);
     Task<long> SendAsync(string token, long chatId, string text, IReadOnlyList<IReadOnlyList<TgButton>>? buttons, CancellationToken ct);
-    Task EditAsync(string token, long chatId, long messageId, string text, CancellationToken ct);
+    /// <summary>Replaces the text; the buttons are replaced too (null removes them).</summary>
+    Task EditAsync(string token, long chatId, long messageId, string text, IReadOnlyList<IReadOnlyList<TgButton>>? buttons, CancellationToken ct);
     Task AnswerAsync(string token, string callbackId, string? text, CancellationToken ct);
     Task<string?> BotNameAsync(string token, CancellationToken ct);
 }
@@ -84,21 +85,26 @@ public sealed class TelegramApi : ITelegramApi
         return new TgUpdate(id, null, null, null, null);
     }
 
+    private static JsonObject Keyboard(IReadOnlyList<IReadOnlyList<TgButton>> buttons) => new()
+    {
+        ["inline_keyboard"] = new JsonArray([.. buttons.Select(row => (JsonNode)new JsonArray([.. row.Select(b =>
+            (JsonNode)(b.Url is { } url ? new JsonObject { ["text"] = b.Text, ["url"] = url } : new JsonObject { ["text"] = b.Text, ["callback_data"] = b.Data }))]))]),
+    };
+
     public async Task<long> SendAsync(string token, long chatId, string text, IReadOnlyList<IReadOnlyList<TgButton>>? buttons, CancellationToken ct)
     {
         var body = new JsonObject { ["chat_id"] = chatId, ["text"] = text, ["disable_web_page_preview"] = true };
-        if (buttons is { Count: > 0 })
-            body["reply_markup"] = new JsonObject
-            {
-                ["inline_keyboard"] = new JsonArray([.. buttons.Select(row => (JsonNode)new JsonArray([.. row.Select(b =>
-                    (JsonNode)(b.Url is { } url ? new JsonObject { ["text"] = b.Text, ["url"] = url } : new JsonObject { ["text"] = b.Text, ["callback_data"] = b.Data }))]))]),
-            };
+        if (buttons is { Count: > 0 }) body["reply_markup"] = Keyboard(buttons);
         var result = await Call(token, "sendMessage", body, ct);
         return result.GetProperty("message_id").GetInt64();
     }
 
-    public Task EditAsync(string token, long chatId, long messageId, string text, CancellationToken ct) =>
-        Call(token, "editMessageText", new { chat_id = chatId, message_id = messageId, text, disable_web_page_preview = true }, ct);
+    public Task EditAsync(string token, long chatId, long messageId, string text, IReadOnlyList<IReadOnlyList<TgButton>>? buttons, CancellationToken ct)
+    {
+        var body = new JsonObject { ["chat_id"] = chatId, ["message_id"] = messageId, ["text"] = text, ["disable_web_page_preview"] = true };
+        if (buttons is { Count: > 0 }) body["reply_markup"] = Keyboard(buttons);
+        return Call(token, "editMessageText", body, ct);
+    }
 
     public Task AnswerAsync(string token, string callbackId, string? text, CancellationToken ct) =>
         Call(token, "answerCallbackQuery", new { callback_query_id = callbackId, text }, ct);

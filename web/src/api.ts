@@ -911,11 +911,16 @@ export interface SophosStatus {
   tunnels: { name: string; status: string }[]; links: InterfaceState[]; logCount: number
 }
 export interface FirewallLog { at: string; source: string; type?: string; component?: string; subType?: string; status?: string; srcIp?: string; dstIp?: string; user?: string; message: string }
-export interface SharedPrinter { name: string; unc: string; driver?: string; location?: string; comment?: string; status?: string; port?: string }
-export interface PrinterAssignment { id: string; unc: string; target: string; targetDn?: string; targetName?: string; default: boolean }
+export interface PrinterView {
+  id?: string; name: string; unc: string; driver?: string; location?: string; status?: string; port?: string; branchId?: string; managed: boolean; onServer: boolean
+}
+export interface PrinterBranch { id: string; name: string; prefix: string; hasOu: boolean }
+export interface PrinterDriverInfo { name: string; manufacturer?: string }
+export interface PrinterRecord { id: string; unc: string; branchId?: string; managed: boolean; host?: string; driver?: string }
+export interface PrinterAssignment { id: string; unc: string; target: string; targetDn?: string; targetName?: string; default: boolean; targetBranch?: string }
 export interface PrinterOverview {
-  printServer: string; printers: SharedPrinter[]; assignments: PrinterAssignment[]; deployed: boolean; gpoId?: string; deployedUtc?: string
-  allowServerDrivers: boolean; error?: string
+  printServer: string; local: boolean; printers: PrinterView[]; branches: PrinterBranch[]; assignments: PrinterAssignment[]; deployed: boolean; gpoId?: string
+  deployedUtc?: string; allowServerDrivers: boolean; error?: string
 }
 export interface WifiProfile { ssid: string; method: string; npsServerName: string; caThumbprint?: string; wpa3: boolean }
 export interface WatchedCert { source: string; subject: string; issuer?: string; notAfter: string; daysLeft: number; thumbprint?: string; error?: string }
@@ -1017,9 +1022,17 @@ export interface AssetLookup { asset?: Asset | null; warranty?: string | null; w
 
 // ---------- approvals from Telegram / Teams ----------
 export interface ChatApprovalSettings {
-  telegram: boolean; requireCode: boolean; teams: boolean; teamsUrl?: string | null; publicUrl?: string | null; linkDays: number; notifyRequester: boolean
+  telegram: boolean; requireCode: boolean; teams: boolean; teamsUrl?: string | null; publicUrl?: string | null; linkDays: number; notifyRequester: boolean; threatButtons: boolean
 }
 export interface ChatLinkView { user: string; telegramName?: string | null; linkedUtc: string; refreshedUtc: string; expiresUtc: string; active: boolean; canApprove: boolean }
 export interface ChatSettingsView { settings: ChatApprovalSettings; botConfigured: boolean; links: ChatLinkView[] }
 export interface MyChatStatus { telegramEnabled: boolean; botName?: string | null; link?: ChatLinkView | null; canApprove: boolean }
 export interface ChatLinkCode { code: string; expiresUtc: string; deepLink?: string | null }
+
+export interface LiveEvent {
+  seq: number; epoch: string; at: string; kind: 'security' | 'account' | 'device' | 'admin' | 'system'; severity: 'info' | 'warning' | 'critical'
+  title: string; detail?: string | null; device?: string | null; user?: string | null; ip?: string | null; agentId?: string | null
+  link?: string | null; branch?: string | null; policy: string
+}
+
+export interface LiveBranch { branchId: string; name: string; devices: number; online: number; connection: string; lastSeen?: string | null }

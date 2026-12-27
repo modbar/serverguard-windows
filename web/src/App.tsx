@@ -51,7 +51,7 @@ export default function App() {
         {me => (
           <Routes>
             <Route element={<Layout me={me} />}>
-              <Route index element={me.roles.length ? <Dashboard /> : <MyBranch />} />
+              <Route index element={me.roles.length ? <Dashboard me={me} /> : <MyBranch />} />
               <Route path="audit" element={<Audit />} />
               <Route path="domain" element={<Domain me={me} />} />
               <Route path="users" element={<Users me={me} />} />
@@ -96,7 +96,7 @@ export default function App() {
               {navItems.filter(n => n.phase).map(n => (
                 <Route key={n.path} path={n.path.slice(1)} element={<ComingSoon titleKey={`nav.${n.key}`} phase={n.phase!} />} />
               ))}
-              <Route path="*" element={me.roles.length ? <Dashboard /> : <MyBranch />} />
+              <Route path="*" element={me.roles.length ? <Dashboard me={me} /> : <MyBranch />} />
             </Route>
           </Routes>
         )}

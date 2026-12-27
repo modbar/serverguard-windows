@@ -20,7 +20,7 @@ public sealed record RansomBlock(string User, IReadOnlyList<string> Shares, stri
 public sealed class SecurityMonitor(
     EventCollector events, ThreatDetector detector, DetectionStore store, FirewallService firewall, CanaryService canaries,
     IntegrityService integrity, FileServerService files, DirectoryService directory, AlertService alerts, IAuditLog audit,
-    SecuritySettingsStore settings, DecoyAccessLog decoyLog, KnownDevices knownDevices, ILogger<SecurityMonitor> logger) : BackgroundService
+    SecuritySettingsStore settings, DecoyAccessLog decoyLog, KnownDevices knownDevices, LiveFeed live, ILogger<SecurityMonitor> logger) : BackgroundService
 {
     private readonly Channel<CanaryTrip> _trips = Channel.CreateUnbounded<CanaryTrip>();
     private readonly string _blocksFile = JsonFile.PathOf("security", "ransom-blocks.json");
@@ -59,6 +59,7 @@ public sealed class SecurityMonitor(
     {
         var batch = events.ReadNew();
         if (batch.Count == 0) return;
+        foreach (var e in LiveEvents.FromSecEvents(batch)) live.Publish(e);
         var found = detector.Process(batch);
         if (found.Count == 0) return;
         var s = settings.Get();

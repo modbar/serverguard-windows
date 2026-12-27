@@ -24,6 +24,7 @@ public static class ChatApprovalsModule
     {
         services.AddSingleton<ITelegramApi, TelegramApi>();
         services.AddSingleton<ITeamsApi, TeamsApi>();
+        services.AddSingleton<IThreatActions, ThreatChatActions>();
         services.AddSingleton(sp => new ChatApprovalService(
             sp.GetRequiredService<ApprovalService>(), sp.GetRequiredService<Notifier>(), sp.GetRequiredService<SecretBox>(),
             sp.GetRequiredService<IMfaStore>(), sp.GetRequiredService<IAuditLog>(), sp.GetRequiredService<ITelegramApi>(),
@@ -34,7 +35,8 @@ public static class ChatApprovalsModule
                 var p = sp.GetRequiredService<PrivilegedAccessService>();
                 var e = p.Elevations().FirstOrDefault(x => x.ApprovalId == a.Id) ?? throw new KeyNotFoundException("Request not found.");
                 await p.DecideAsync(e.Id, approve, user, roles, note, ct);
-            }));
+            },
+            sp.GetRequiredService<AlertService>(), sp.GetRequiredService<IThreatActions>()));
         services.AddHostedService<ChatApprovalWorker>();
         return services;
     }
