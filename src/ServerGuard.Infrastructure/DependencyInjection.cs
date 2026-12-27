@@ -71,6 +71,11 @@ public static class DependencyInjection
             services.AddSingleton<Security.EventCollector>();
             services.AddSingleton<Security.CanaryService>();
             services.AddSingleton<Security.DecoyAccessLog>();
+            services.AddSingleton<Backup.RansomCases>();
+            services.AddSingleton<Backup.IRecoveryArchives, Backup.EngineRecoveryArchives>();
+            services.AddSingleton<Backup.IRecoveryShares>(sp => OperatingSystem.IsWindows()
+                ? new Backup.FileServerRecoveryShares(sp.GetRequiredService<Files.FileServerService>()) : throw new PlatformNotSupportedException());
+            services.AddSingleton<Backup.RansomRecovery>();
         }
 
         return services;

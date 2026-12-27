@@ -242,6 +242,16 @@ public sealed partial class FileServerService(IPowerShellExecutor ps)
         r.EnsureSuccess();
     }
 
+    /// <summary>Closes every SMB session from one computer (an IP address, as Get-SmbSession shows it).</summary>
+    public async Task DisconnectComputerAsync(string computer, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(computer) || computer.Any(c => !(char.IsLetterOrDigit(c) || c is '.' or ':' or '-' or '[' or ']' or '%')))
+            throw new DirectoryValidationException("Invalid computer address.");
+        var r = await ps.InvokeAsync(PsCommand.Of("Close-SmbSession").With("ClientComputerName", computer).With("Force", true), ct);
+        // No session from that computer is not an error.
+        if (!r.Success && r.Errors.All(e => !e.Contains("No MSFT_SmbSession", StringComparison.OrdinalIgnoreCase))) r.EnsureSuccess();
+    }
+
     public async Task UnblockUserAsync(string user, CancellationToken ct = default)
     {
         foreach (var share in (await GetSharesAsync(ct)).Where(s => !s.IsSystem))

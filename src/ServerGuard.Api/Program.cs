@@ -177,6 +177,7 @@ api.MapActivityEndpoints();
 if (OperatingSystem.IsWindows())
 {
     api.MapJoinAdminEndpoints();
+    api.MapRansomRecoveryEndpoints();
     app.MapJoinToolEndpoints();
 }
 ServerGuard.Insights.InsightsModule.MapServerGuardInsights(app);

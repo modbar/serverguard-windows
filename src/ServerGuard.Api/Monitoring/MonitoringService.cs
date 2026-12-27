@@ -34,7 +34,7 @@ public sealed class ServerMetrics
 /// <summary>Samples metrics and evaluates alert rules: devices offline, disks full, Defender, failed/stale backups, locked accounts.</summary>
 public sealed class MonitoringService(
     ServerMetrics metrics, AgentRegistry agents, AlertService alerts, BackupStore backups, DirectoryService directory,
-    AgentWatch watch, TimeProvider clock, ILogger<MonitoringService> logger) : BackgroundService
+    AgentWatch watch, IServiceProvider services, TimeProvider clock, ILogger<MonitoringService> logger) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -120,6 +120,7 @@ public sealed class MonitoringService(
                 {
                     active.Add($"defender-threat:{a.Id}");
                     alerts.Raise($"defender-threat:{a.Id}", Severity.Critical, "security", $"{a.MachineName}: {d.ActiveThreats} active threat(s) detected", d.DescribeThreats(), a.MachineName);
+                    if (d.Threats?.Where(t => t.Category == "ransomware").ToList() is { Count: > 0 } ransom) RansomCase(a.Id, a.MachineName, r, ransom, now);
                 }
             }
             if (a.Online) Performance(a.Id, a.MachineName, r, now, active);
@@ -159,6 +160,24 @@ public sealed class MonitoringService(
 
         foreach (var prefix in new[] { "disk:", "cpu:", "offline:", "defender-", "perf-", "backup-", "ad:locked" }.Concat(AgentWatch.Prefixes))
             alerts.ResolveOthers(prefix, active);
+    }
+
+    private readonly Dictionary<Guid, DateTimeOffset> _ransomSignaled = [];
+
+    /// <summary>Ransomware on a device: open (or add to) a recovery case, at most every 10 minutes per device.</summary>
+    private void RansomCase(Guid id, string machine, AgentReport r, List<ActiveThreat> ransom, DateTimeOffset now)
+    {
+        if (_ransomSignaled.TryGetValue(id, out var last) && now - last < TimeSpan.FromMinutes(10)) return;
+        _ransomSignaled[id] = now;
+        if (services.GetService<RansomRecovery>() is not { } recovery) return;
+        // An old detection that is still active must not make a week of normal work look like damage: at most a day back.
+        var at = ransom.Select(t => t.Detected).OfType<DateTimeOffset>().DefaultIfEmpty(now).Min();
+        if (at < now.AddDays(-1)) at = now.AddDays(-1);
+        _ = Task.Run(async () =>
+        {
+            try { await recovery.SignalAsync(new RansomSignal(machine, id, r.IpAddresses, null, at, "defender", []), CancellationToken.None); }
+            catch (Exception ex) { logger.LogWarning(ex, "Could not open a ransomware case for {Machine}", machine); }
+        });
     }
 
     /// <summary>A program the agent found keeping the CPU busy, or memory that stays nearly full.</summary>

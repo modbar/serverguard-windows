@@ -3,6 +3,7 @@ using System.Threading.Channels;
 using ServerGuard.Core.Auditing;
 using ServerGuard.Core.Directory;
 using ServerGuard.Core.Security;
+using ServerGuard.Infrastructure.Backup;
 using ServerGuard.Infrastructure.Agents;
 using ServerGuard.Infrastructure.Files;
 using ServerGuard.Infrastructure.Monitoring;
@@ -21,7 +22,7 @@ public sealed record RansomBlock(string User, IReadOnlyList<string> Shares, stri
 public sealed class SecurityMonitor(
     EventCollector events, ThreatDetector detector, DetectionStore store, FirewallService firewall, CanaryService canaries,
     IntegrityService integrity, FileServerService files, DirectoryService directory, AlertService alerts, IAuditLog audit,
-    SecuritySettingsStore settings, DecoyAccessLog decoyLog, KnownDevices knownDevices, LiveFeed live, AgentLiveness liveness, ILogger<SecurityMonitor> logger) : BackgroundService
+    SecuritySettingsStore settings, DecoyAccessLog decoyLog, KnownDevices knownDevices, LiveFeed live, AgentLiveness liveness, RansomRecovery recovery, ILogger<SecurityMonitor> logger) : BackgroundService
 {
     private readonly Channel<CanaryTrip> _trips = Channel.CreateUnbounded<CanaryTrip>();
     private readonly string _blocksFile = JsonFile.PathOf("security", "ransom-blocks.json");
@@ -119,12 +120,14 @@ public sealed class SecurityMonitor(
                 var named = decoyLog.List(trip.Canary.Path, 5).FirstOrDefault(a => a.Action != "read" && a.At >= trip.At.AddMinutes(-2));
                 if (named is not null)
                 {
+                    await CaseAsync(new RansomSignal(named.Device, null, named.Ip is { } nip ? [nip] : [], named.User, trip.At, "decoy", [trip.Canary.SharePath]), ct);
                     alerts.Raise($"canary:{trip.Canary.Path}:state", Severity.Critical, "security", $"Ransomware decoy {trip.Change} on {trip.Canary.Share}",
                         $"{detail} {DecoyAlerts.Detail(named)} Restore it on Security > Ransomware.", trip.Canary.Share);
                     return;
                 }
             }
             var users = await files.UsersWithOpenFilesAsync(trip.Canary.SharePath, trip.Canary.Path, ct);
+            await CaseAsync(new RansomSignal(null, null, [], users.Count == 1 ? users[0] : null, trip.At, "decoy", [trip.Canary.SharePath]), ct);
             store.Add([new Detection("ransomware-canary", DetectionSeverity.Critical, $"Ransomware activity on share {trip.Canary.Share}",
                 detail + (users.Count > 0 ? $" Suspects: {string.Join(", ", users)}" : " No user had files open; check the connected users."), trip.At,
                 null, users.FirstOrDefault())]);
@@ -163,10 +166,27 @@ public sealed class SecurityMonitor(
             var detail = DecoyAlerts.Detail(a);
             store.Add([new Detection("ransomware-canary", severity, title, detail, a.At, a.Ip, a.User)]);
             alerts.Raise(DecoyAlerts.Key(a), Map(severity), "security", title, detail + " Respond on Security > Ransomware.", a.User ?? a.Ip ?? a.Process);
+            if (verdict == DecoyVerdict.Change && a.Source == "share")
+                await CaseAsync(new RansomSignal(a.Device, null, a.Ip is { } ip ? [ip] : [], a.User, a.At, "decoy",
+                    canaries.List().Where(c => c.Path.Equals(a.Path, StringComparison.OrdinalIgnoreCase)).Select(c => c.SharePath).ToList()), ct);
             // Only a change over a share by a named user gets the automatic response; reads only suggest actions.
             if (verdict == DecoyVerdict.Change && a.Source == "share" && a.User is { } user) await RespondAsync([user], detail, ct);
         }
         decoyLog.Add(done);
+    }
+
+    /// <summary>
+    /// A recovery case for the files (Security > Ransomware > Recover files). Runs on its own (it reads the open files over
+    /// PowerShell), so it never holds up cutting the user off.
+    /// </summary>
+    private Task CaseAsync(RansomSignal signal, CancellationToken ct)
+    {
+        _ = Task.Run(async () =>
+        {
+            try { await recovery.SignalAsync(signal, ct); }
+            catch (Exception ex) when (ex is not OperationCanceledException) { logger.LogWarning(ex, "Could not open a ransomware recovery case"); }
+        }, CancellationToken.None);
+        return Task.CompletedTask;
     }
 
     /// <summary>Blocks a user on every share and remembers it, so it shows (and can be undone) on the Ransomware tab.</summary>

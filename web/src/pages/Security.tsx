@@ -18,6 +18,7 @@ import {
 import { ConfirmDialog, QueryError, fmtDate, useNotify } from '../components/common'
 import { OperationDialog } from '../components/OperationDialog'
 import { ThreatGuide } from '../components/ThreatGuide'
+import { RecoverFiles } from './security/RecoverFiles'
 
 const sevColor = (s: string) => (s === 'critical' ? 'error' : s === 'high' ? 'error' : s === 'medium' ? 'warning' : 'info')
 
@@ -35,7 +36,7 @@ export function Security({ me }: { me: Me }) {
       {tab === 1 && <Detections manage={manage} />}
       {tab === 2 && <Defender manage={manage} />}
       {tab === 3 && <Firewall manage={manage} />}
-      {tab === 4 && <Ransomware manage={manage} />}
+      {tab === 4 && <><RecoverFiles roles={me.roles} /><Ransomware manage={manage} /></>}
       {tab === 5 && <Integrity manage={manage} />}
       {tab === 6 && <Settings manage={manage} />}
     </Stack>

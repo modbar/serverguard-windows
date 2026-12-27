@@ -445,6 +445,17 @@ export interface DecoyAccess {
   at: string; path: string; action: 'read' | 'write' | 'delete'; source: 'share' | 'local'; user?: string; ip?: string; process?: string
   device?: string; knownIp: boolean; verdict: DecoyVerdict | ''; zeroTier: boolean
 }
+/** Ransomware recovery: one attack and the shared folders it touched. */
+export interface RansomCase {
+  id: string; device?: string | null; agentId?: string | null; ips: string[]; user?: string | null; startedUtc: string; sources: string[]
+  folders: string[]; openedUtc: string; updatedUtc: string; closedUtc?: string | null; closedBy?: string | null; open: boolean
+}
+export interface FolderScan {
+  folder: string; archive?: string | null; backupUtc?: string | null; changed: number; missing: number; new: number; restoreBytes: number
+  changedExamples: string[]; missingExamples: string[]; newExamples: string[]; scannedUtc: string; error?: string | null
+}
+export interface RestoreReport { folder: string; archive: string; restored: number; quarantined: number; skipped: string[]; quarantineFolder: string; finishedUtc: string }
+export interface RecoveryJob { caseId: string; folder: string; phase: 'restoring' | 'done' | 'failed'; startedUtc: string; result?: RestoreReport | null; error?: string | null }
 export interface Canary { share: string; sharePath: string; path: string; createdUtc: string; state: 'ok' | 'changed' | 'missing'; last?: DecoyAccess }
 export interface DecoyAudit { status: { share: boolean; fileSystem: boolean; error?: string }; readError?: string }
 export interface FimStatus { baselineUtc?: string; files: number; paths: string[]; changes: { path: string; change: string; detectedUtc: string }[]; lastCheckUtc?: string }

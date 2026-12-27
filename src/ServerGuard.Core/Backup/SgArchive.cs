@@ -100,7 +100,7 @@ public static class SgArchive
     {
         try
         {
-            var r = await ProcessAsync(s, masterKey, null, null, ct);
+            var r = await ProcessAsync(s, masterKey, null, ct);
             return new ArchiveVerification(true, r.FilesRestored, r.BytesRestored, null);
         }
         catch (Exception ex) when (ex is ArchiveCorruptException or BackupTamperedException or InvalidDataException or EndOfStreamException
@@ -114,10 +114,21 @@ public static class SgArchive
     /// <param name="stripPrefix">Write files relative to <paramref name="prefix"/> (e.g. "systemstate/" straight into X:\WindowsImageBackup\HOST).</param>
     public static Task<RestoreResult> ExtractAsync(Stream s, byte[] masterKey, string destination, string? prefix = null, CancellationToken ct = default,
         bool stripPrefix = false) =>
-        ProcessAsync(s, masterKey, Path.GetFullPath(destination), prefix, ct, stripPrefix && prefix is { Length: > 0 });
+        ExtractUnderAsync(s, masterKey, Path.GetFullPath(destination), prefix, ct, stripPrefix && prefix is { Length: > 0 });
 
-    private static async Task<RestoreResult> ProcessAsync(Stream s, byte[] masterKey, string? destination, string? prefix, CancellationToken ct,
-        bool stripPrefix = false)
+    private static Task<RestoreResult> ExtractUnderAsync(Stream s, byte[] masterKey, string destination, string? prefix, CancellationToken ct, bool stripPrefix) =>
+        ProcessAsync(s, masterKey, name => prefix is null || name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+            ? SafeCombine(destination, stripPrefix ? name[prefix!.Length..] : name) : null, ct, throwOnWrite: true);
+
+    /// <summary>
+    /// Restores only the archive paths in <paramref name="targets"/>, each to its own full path (used to put files back in
+    /// place). A target that cannot be written is listed in the errors and the rest go on; damage to the archive still throws.
+    /// </summary>
+    public static Task<RestoreResult> ExtractSelectedAsync(Stream s, byte[] masterKey, IReadOnlyDictionary<string, string> targets, CancellationToken ct = default) =>
+        ProcessAsync(s, masterKey, name => targets.TryGetValue(name, out var t) ? Path.GetFullPath(t) : null, ct, throwOnWrite: false);
+
+    /// <param name="select">The file to write an archive path to, or null to skip it; no selector = verify only (count every file).</param>
+    private static async Task<RestoreResult> ProcessAsync(Stream s, byte[] masterKey, Func<string, string?>? select, CancellationToken ct, bool throwOnWrite = true)
     {
         var opened = Open(s, masterKey);
         var expected = opened.Manifest.Entries.ToDictionary(e => e.Path, StringComparer.Ordinal);
@@ -138,15 +149,23 @@ public static class SgArchive
             if (!expected.TryGetValue(entry.Name, out var meta) || !seen.Add(entry.Name))
                 throw new ArchiveCorruptException($"Unexpected entry '{entry.Name}'.");
 
-            var wanted = destination is not null && (prefix is null || entry.Name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
-            string? target = null, temp = null;
+            var target = select?.Invoke(entry.Name);
+            var wanted = target is not null;
+            string? temp = null;
             Stream sink = Stream.Null;
             if (wanted)
             {
-                target = SafeCombine(destination!, stripPrefix ? entry.Name[prefix!.Length..] : entry.Name);
-                System.IO.Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-                temp = target + ".sgtmp";
-                sink = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16, useAsync: true);
+                try
+                {
+                    System.IO.Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                    temp = target + ".sgtmp";
+                    sink = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16, useAsync: true);
+                }
+                catch (Exception ex) when (!throwOnWrite && ex is IOException or UnauthorizedAccessException)
+                {
+                    errors.Add($"{target}: {ex.Message}");
+                    (wanted, temp) = (false, null); // still read it through: the archive is checked as a whole
+                }
             }
 
             using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
@@ -173,12 +192,20 @@ public static class SgArchive
             }
             if (wanted)
             {
-                File.Move(temp!, target!, overwrite: true);
-                File.SetLastWriteTimeUtc(target!, meta.Modified.UtcDateTime);
-                files++;
-                bytes += size;
+                try
+                {
+                    File.Move(temp!, target!, overwrite: true);
+                    File.SetLastWriteTimeUtc(target!, meta.Modified.UtcDateTime);
+                    files++;
+                    bytes += size;
+                }
+                catch (Exception ex) when (!throwOnWrite && ex is IOException or UnauthorizedAccessException)
+                {
+                    errors.Add($"{target}: {ex.Message}");
+                    try { File.Delete(temp!); } catch (IOException) { }
+                }
             }
-            else if (destination is null)
+            else if (select is null)
             {
                 files++;
                 bytes += size;
