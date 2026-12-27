@@ -38,6 +38,8 @@ switch (cmd)
 // Default: run as the Windows service (or console for debugging).
 var builder = Host.CreateApplicationBuilder(args);
 builder.Services.AddWindowsService(o => o.ServiceName = ServiceName);
+if (Microsoft.Extensions.Hosting.WindowsServices.WindowsServiceHelpers.IsWindowsService())
+    builder.Services.AddSingleton<IHostLifetime, ServerGuard.Agent.AgentServiceLifetime>();
 builder.Services.AddHostedService<AgentWorker>();
 await builder.Build().RunAsync();
 return 0;

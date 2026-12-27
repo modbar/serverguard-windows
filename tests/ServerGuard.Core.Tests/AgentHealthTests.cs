@@ -66,4 +66,20 @@ public class AgentHealthTests
         Assert.Contains("Update the agent", (two with { Threats = null }).DescribeThreats());
         Assert.Null((two with { ActiveThreats = 0 }).DescribeThreats());
     }
+
+    [Fact]
+    public void Firewall_profiles_that_are_off_are_read_from_the_status_probe()
+    {
+        IReadOnlyList<string>? Parse(string json)
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(json);
+            return Probes.ParseFirewallOff(doc.RootElement);
+        }
+        Assert.Equal(["Domain", "Public"], Parse("""{"fwOk":true,"fw":["Domain","Public","Domain","Bogus"]}"""));
+        Assert.Equal(["Private"], Parse("""{"fwOk":true,"fw":"Private"}"""));
+        Assert.Empty(Parse("""{"fwOk":true,"fw":[]}""")!);
+        Assert.Empty(Parse("""{"fwOk":true}""")!);
+        Assert.Null(Parse("""{"fwOk":false,"fw":[]}"""));
+        Assert.Null(Parse("""{"av":true}"""));
+    }
 }

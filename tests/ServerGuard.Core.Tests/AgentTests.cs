@@ -99,9 +99,10 @@ public class AgentTests : IDisposable
     [Fact]
     public async Task Agent_status_probe_reads_defender()
     {
-        var (defender, _) = await Probes.StatusAsync(CancellationToken.None);
+        var (defender, _, firewallOff) = await Probes.StatusAsync(CancellationToken.None);
         // Machines with Defender report a signature version; others return null without failing.
         if (defender is not null) Assert.False(string.IsNullOrEmpty(defender.SignatureVersion));
+        if (firewallOff is not null) Assert.All(firewallOff, p => Assert.Contains(p, ProtectionMemory.Profiles));
     }
 
     [Fact]

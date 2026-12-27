@@ -241,6 +241,7 @@ function AgentDialog({ id, manage, activity, onClose }: { id: string; manage: bo
                   </Grid>
                 </Grid>
                 {s && <ThreatResponse s={s} manage={manage} />}
+                {s && <QuietAlerts s={s} manage={manage} />}
                 <PerformancePanel d={d} manage={manage} onClose={setCloseProg} />
               </Stack>
             )}
@@ -450,6 +451,37 @@ function ThreatResponse({ s, manage }: { s: AgentSummary; manage: boolean }) {
         title={ask ? t(`agents.tr.${ask}`) : ''} text={ask ? t(`agents.tr.confirm.${ask}`, { pc: s.machineName }) : ''}
         onConfirm={() => ask && run.mutate(ask)} onClose={() => setAsk(null)} />
     </Stack>
+  )
+}
+
+/**
+ * Pause this device's alerts while working on it (stopping or reinstalling the agent): otherwise a stopped agent on a
+ * device that is still on raises a critical alert, and so does a protection turned off.
+ */
+function QuietAlerts({ s, manage }: { s: AgentSummary; manage: boolean }) {
+  const { t, i18n } = useTranslation()
+  const qc = useQueryClient()
+  const notify = useNotify()
+  const set = useMutation({
+    mutationFn: (minutes: number) => api.post(`/api/agents/${s.id}/quiet`, { minutes }),
+    onSuccess: () => { void qc.invalidateQueries({ queryKey: ['agent', s.id] }); void qc.invalidateQueries({ queryKey: ['agents'] }) },
+    onError: e => notify(e.message, 'error'),
+  })
+  if (s.quietUntilUtc)
+    return (
+      <Alert severity="info" action={manage && <Button color="inherit" size="small" disabled={set.isPending} onClick={() => set.mutate(0)}>{t('agents.quiet.resume')}</Button>}>
+        {t('agents.quiet.until', { date: fmtDate(s.quietUntilUtc, i18n.language), by: s.quietBy ?? '—' })}
+      </Alert>
+    )
+  if (!manage) return null
+  return (
+    <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', alignItems: 'center' }}>
+      <Typography variant="body2" color="text.secondary">{t('agents.quiet.pause')}</Typography>
+      {[60, 240, 480].map(m => (
+        <Button key={m} size="small" variant="outlined" disabled={set.isPending} onClick={() => set.mutate(m)}>{t(`agents.quiet.h${m}`)}</Button>
+      ))}
+      <Typography variant="caption" color="text.secondary">{t('agents.quiet.hint')}</Typography>
+    </Box>
   )
 }
 

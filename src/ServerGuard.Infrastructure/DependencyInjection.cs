@@ -24,6 +24,8 @@ public static class DependencyInjection
         services.AddSingleton(_ => new Storage.SgDatabase());
         services.AddSingleton<SqliteAuditLog>();
         services.AddSingleton(sp => new Monitoring.LiveFeed(sp.GetRequiredService<TimeProvider>()));
+        services.AddSingleton<Agents.AgentLiveness>();
+        services.AddSingleton<Agents.AgentWatch>();
         services.AddSingleton<IAuditLog>(sp => new LiveAuditLog(
             new ForwardingAuditLog(sp.GetRequiredService<SqliteAuditLog>(), sp.GetRequiredService<Monitoring.Notifier>()), sp.GetRequiredService<Monitoring.LiveFeed>()));
         services.Configure<MfaStoreOptions>(config.GetSection("ServerGuard:Mfa"));

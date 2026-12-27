@@ -34,7 +34,7 @@ public sealed class ServerMetrics
 /// <summary>Samples metrics and evaluates alert rules: devices offline, disks full, Defender, failed/stale backups, locked accounts.</summary>
 public sealed class MonitoringService(
     ServerMetrics metrics, AgentRegistry agents, AlertService alerts, BackupStore backups, DirectoryService directory,
-    TimeProvider clock, ILogger<MonitoringService> logger) : BackgroundService
+    AgentWatch watch, TimeProvider clock, ILogger<MonitoringService> logger) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -89,12 +89,15 @@ public sealed class MonitoringService(
         }
 
         // ---- agents
+        // First the alerts a silent agent cannot hide: stopped while the device is on, protections turned off.
+        var stopped = watch.Evaluate(active);
         foreach (var a in agents.List())
         {
             var rec = agents.Get(a.Id);
             if (rec?.Last is not { } r) continue;
             if (!a.Online && a.LastSeenUtc is { } seen && now - seen < TimeSpan.FromDays(7))
             {
+                if (stopped.Contains(a.Id) || watch.Quiet(a.Id)) continue; // one alert per condition; paused for maintenance
                 var key = $"offline:{a.Id}";
                 active.Add(key);
                 alerts.Raise(key, Severity.Warning, "devices", $"{a.MachineName} is offline", $"Last report {seen:u}", a.MachineName);
@@ -103,7 +106,7 @@ public sealed class MonitoringService(
             Disk(a.MachineName, r.Disks);
             if (r.Defender is { } d)
             {
-                if (!d.RealTimeProtection)
+                if (!d.RealTimeProtection && !watch.AntivirusOff(a.Id) && !watch.Quiet(a.Id))
                 {
                     active.Add($"defender-rt:{a.Id}");
                     alerts.Raise($"defender-rt:{a.Id}", Severity.Critical, "security", $"{a.MachineName}: Defender real-time protection is OFF", null, a.MachineName);
@@ -154,7 +157,7 @@ public sealed class MonitoringService(
             alerts.Raise("ad:locked", Severity.Info, "directory", $"{ad.Locked} locked user account(s)", "Unlock them from Users & Groups.", "ad");
         }
 
-        foreach (var prefix in new[] { "disk:", "cpu:", "offline:", "defender-", "perf-", "backup-", "ad:locked" })
+        foreach (var prefix in new[] { "disk:", "cpu:", "offline:", "defender-", "perf-", "backup-", "ad:locked" }.Concat(AgentWatch.Prefixes))
             alerts.ResolveOthers(prefix, active);
     }
 

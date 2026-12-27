@@ -61,6 +61,18 @@ public static class MonitoringEndpoints
             return Results.Ok(new { accepted = reg.AcceptResults(agent, results) });
         });
 
+        // The agent's last message when its service stops (agent 1.23+): tells a shutdown from someone stopping it.
+        agentApi.MapPost("/goodbye", (AgentGoodbye req, HttpContext ctx, AgentRegistry reg) =>
+        {
+            var id = Guid.TryParse(ctx.Request.Headers["X-Agent-Id"], out var g) ? g : Guid.Empty;
+            var auth = ctx.Request.Headers.Authorization.ToString();
+            var agent = reg.Authenticate(id, auth.StartsWith("Bearer ", StringComparison.Ordinal) ? auth[7..] : null);
+            if (agent is null) return Results.Unauthorized();
+            if (!GoodbyeReasons.Valid(req.Reason)) return Results.BadRequest();
+            reg.Goodbye(agent, req.Reason);
+            return Results.Ok();
+        });
+
         // The agent EXE is public (it contains no secret); computers can fetch it from a GPO startup script.
         app.MapGet("/agent/ServerGuard.Agent.exe", () =>
         {
@@ -126,6 +138,19 @@ public static class MonitoringEndpoints
             }
             catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
             catch (KeyNotFoundException) { return Results.NotFound(); }
+        }).RequireAuthorization(Policies.ManageDirectory);
+        // Pause this device's alerts while an admin works on it (stopping or reinstalling the agent).
+        agents.MapPost("/{id:guid}/quiet", async (Guid id, QuietRequest req, HttpContext ctx, AgentRegistry reg, IAuditLog audit, CancellationToken ct) =>
+        {
+            var user = ctx.User.UserName();
+            try
+            {
+                if (!reg.SetQuiet(id, req.Minutes, user)) return Results.NotFound();
+                await audit.AppendAsync(new AuditEvent(user, "agent.quiet", reg.Get(id)?.MachineName,
+                    req.Minutes == 0 ? "alerts resumed" : $"alerts paused for {req.Minutes} min", true, AuthEndpoints.Ip(ctx)), ct);
+                return Results.Ok(reg.Get(id) is { } a ? reg.Summarize(a) : null);
+            }
+            catch (ArgumentOutOfRangeException ex) { return Results.BadRequest(new { error = ex.Message.Split(" (")[0] }); }
         }).RequireAuthorization(Policies.ManageDirectory);
         agents.MapDelete("/{id:guid}", async (Guid id, HttpContext ctx, AgentRegistry reg, IAuditLog audit) =>
         {
@@ -201,3 +226,5 @@ public static class MonitoringEndpoints
         return api;
     }
 }
+
+public sealed record QuietRequest(int Minutes);

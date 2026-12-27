@@ -30,6 +30,7 @@ public sealed class AgentWorker : Microsoft.Extensions.Hosting.BackgroundService
     /// <summary>Results of commands that finished in the background (system repair) and could not be sent at once.</summary>
     private readonly ConcurrentQueue<CommandResult> _late = new();
     private DefenderStatus? _defender;
+    private IReadOnlyList<string>? _firewallOff;
     private DateTimeOffset? _lastUpdate;
     private string? _timeSource;
     private DateTimeOffset _statusAt = DateTimeOffset.MinValue;
@@ -100,6 +101,12 @@ public sealed class AgentWorker : Microsoft.Extensions.Hosting.BackgroundService
         }
         finally
         {
+            // Last word to the server: a shutdown, or someone stopping the service while Windows keeps running.
+            if (stoppingToken.IsCancellationRequested)
+            {
+                using var bye = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                await client.GoodbyeAsync(config.AgentId, secret, ShutdownSignal.Reason(), bye.Token);
+            }
             client.Dispose();
             _activity.Dispose();
         }
@@ -222,7 +229,7 @@ public sealed class AgentWorker : Microsoft.Extensions.Hosting.BackgroundService
         while (_late.TryDequeue(out var late)) _pendingResults.Add(late);
         if (DateTimeOffset.UtcNow - _statusAt > TimeSpan.FromMinutes(15))
         {
-            (_defender, _lastUpdate) = await Probes.StatusAsync(ct);
+            (_defender, _lastUpdate, _firewallOff) = await Probes.StatusAsync(ct);
             _timeSource = await Probes.TimeSourceAsync(ct);
             _statusAt = DateTimeOffset.UtcNow;
         }
@@ -264,7 +271,7 @@ public sealed class AgentWorker : Microsoft.Extensions.Hosting.BackgroundService
             LoggedOnUsers = MetricsCollector.LoggedOnUsers(),
             TopProcesses = perf.TopMemory, TopCpu = perf.TopCpu, Heavy = perf.Heavy, MemoryHighSince = perf.MemoryHighSince,
             PerformanceActions = perf.Actions,
-            Defender = _defender, LastUpdateInstalled = _lastUpdate,
+            Defender = _defender, FirewallOff = _firewallOff, LastUpdateInstalled = _lastUpdate,
             RebootPending = MetricsCollector.RebootPending(),
             Software = software,
             Hardware = hardware,

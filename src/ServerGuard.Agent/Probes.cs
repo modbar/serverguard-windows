@@ -26,12 +26,17 @@ public static class Probes
             res = "$(@($d.Resources)[0])"
           } })
         $hf = Get-HotFix | Where-Object InstalledOn | Sort-Object InstalledOn -Descending | Select-Object -First 1
+        $fwp = @(Get-NetFirewallProfile -PolicyStore ActiveStore)
+        $mps = Get-Service MpsSvc
+        # The firewall service stopped: every profile is off, whatever the settings say.
+        $fwOff = if ($mps -and "$($mps.Status)" -ne 'Running') { @('Domain', 'Private', 'Public') } else { @($fwp | Where-Object { "$($_.Enabled)" -eq 'False' } | ForEach-Object { "$($_.Name)" }) }
         [pscustomobject]@{
           av = [bool]$s.AntivirusEnabled; rt = [bool]$s.RealTimeProtectionEnabled; age = [int]$s.AntivirusSignatureAge
           ver = "$($s.AntivirusSignatureVersion)"; tamper = [bool]$s.IsTamperProtected; threats = $threats; list = $list
           quick = if ($s.QuickScanEndTime) { $s.QuickScanEndTime.ToUniversalTime().ToString('o') } else { $null }
           hotfix = if ($hf) { $hf.InstalledOn.ToUniversalTime().ToString('o') } else { $null }
           hasDefender = [bool]$s
+          fwOk = ($fwp.Count -gt 0) -or [bool]$mps; fw = $fwOff
         } | ConvertTo-Json -Compress -Depth 4
         """;
 
@@ -50,11 +55,11 @@ public static class Probes
         if ($left.Count -gt 0) { exit 2 }
         """;
 
-    public static async Task<(DefenderStatus? Defender, DateTimeOffset? LastUpdate)> StatusAsync(CancellationToken ct)
+    public static async Task<(DefenderStatus? Defender, DateTimeOffset? LastUpdate, IReadOnlyList<string>? FirewallOff)> StatusAsync(CancellationToken ct)
     {
         var (ok, output) = await RunAsync("powershell.exe",
             ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", Encode(StatusScript)], TimeSpan.FromMinutes(2), ct);
-        if (!ok) return (null, null);
+        if (!ok) return (null, null, null);
         try
         {
             var json = output.Trim().Split('\n').Last(l => l.TrimStart().StartsWith('{'));
@@ -66,13 +71,28 @@ public static class Probes
                     r.GetProperty("ver").GetString(), Date("quick"), r.GetProperty("threats").GetInt32(), r.GetProperty("tamper").GetBoolean(),
                     ParseThreats(r))
                 : null;
-            return (defender, Date("hotfix"));
+            return (defender, Date("hotfix"), ParseFirewallOff(r));
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException)
         {
             AgentLog.Write("Status probe parse failed: " + ex.Message);
-            return (null, null);
+            return (null, null, null);
         }
+    }
+
+    /// <summary>The firewall profiles that are off ("Domain", "Private", "Public"); null when the probe could not read them.</summary>
+    public static IReadOnlyList<string>? ParseFirewallOff(JsonElement status)
+    {
+        if (!status.TryGetProperty("fwOk", out var ok) || ok.ValueKind != JsonValueKind.True) return null;
+        if (!status.TryGetProperty("fw", out var fw)) return [];
+        IEnumerable<JsonElement> items = fw.ValueKind switch
+        {
+            JsonValueKind.Array => fw.EnumerateArray(),
+            JsonValueKind.String => [fw],
+            _ => [],
+        };
+        return items.Where(e => e.ValueKind == JsonValueKind.String).Select(e => e.GetString()!)
+            .Where(n => n is "Domain" or "Private" or "Public").Distinct().ToList();
     }
 
     /// <summary>The active threats in the status probe's "list" (up to 10); null when the probe sent none (older script).</summary>

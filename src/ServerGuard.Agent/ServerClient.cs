@@ -48,6 +48,18 @@ public sealed class ServerClient : IDisposable
         return (await res.Content.ReadFromJsonAsync<ReportResponse>(ct))!;
     }
 
+    /// <summary>Tells the server the service is stopping and why (best effort: never throws).</summary>
+    public async Task GoodbyeAsync(Guid agentId, string secret, string reason, CancellationToken ct)
+    {
+        try
+        {
+            using var msg = AgentRequest(HttpMethod.Post, "api/agent/goodbye", agentId, secret);
+            msg.Content = JsonContent.Create(new AgentGoodbye(reason));
+            using var res = await _http.SendAsync(msg, ct);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or OperationCanceledException or IOException) { }
+    }
+
     /// <summary>Sends command results right away; false = not delivered (older server or network), keep them for the next report.</summary>
     public async Task<bool> SendResultsAsync(Guid agentId, string secret, IReadOnlyList<CommandResult> results, CancellationToken ct)
     {

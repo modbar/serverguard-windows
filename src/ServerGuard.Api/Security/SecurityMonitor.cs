@@ -3,6 +3,7 @@ using System.Threading.Channels;
 using ServerGuard.Core.Auditing;
 using ServerGuard.Core.Directory;
 using ServerGuard.Core.Security;
+using ServerGuard.Infrastructure.Agents;
 using ServerGuard.Infrastructure.Files;
 using ServerGuard.Infrastructure.Monitoring;
 using ServerGuard.Infrastructure.Security;
@@ -20,7 +21,7 @@ public sealed record RansomBlock(string User, IReadOnlyList<string> Shares, stri
 public sealed class SecurityMonitor(
     EventCollector events, ThreatDetector detector, DetectionStore store, FirewallService firewall, CanaryService canaries,
     IntegrityService integrity, FileServerService files, DirectoryService directory, AlertService alerts, IAuditLog audit,
-    SecuritySettingsStore settings, DecoyAccessLog decoyLog, KnownDevices knownDevices, LiveFeed live, ILogger<SecurityMonitor> logger) : BackgroundService
+    SecuritySettingsStore settings, DecoyAccessLog decoyLog, KnownDevices knownDevices, LiveFeed live, AgentLiveness liveness, ILogger<SecurityMonitor> logger) : BackgroundService
 {
     private readonly Channel<CanaryTrip> _trips = Channel.CreateUnbounded<CanaryTrip>();
     private readonly string _blocksFile = JsonFile.PathOf("security", "ransom-blocks.json");
@@ -59,6 +60,8 @@ public sealed class SecurityMonitor(
     {
         var batch = events.ReadNew();
         if (batch.Count == 0) return;
+        // A computer account asking for service tickets means that PC is on, whatever its agent says.
+        foreach (var e in batch.Where(e => e.EventId == 4769 && e.Status is null or "0x0" or "0")) liveness.SeenOnDomain(e.TargetUser, e.Time);
         foreach (var e in LiveEvents.FromSecEvents(batch)) live.Publish(e);
         var found = detector.Process(batch);
         if (found.Count == 0) return;

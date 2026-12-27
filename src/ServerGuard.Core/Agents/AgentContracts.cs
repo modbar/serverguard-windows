@@ -82,6 +82,21 @@ public sealed record AgentReport
     public string? TimeSource { get; init; }
     /// <summary>Whether ServerGuard has cut this device off the network (agent 1.21+; null from older agents).</summary>
     public IsolationState? Isolation { get; init; }
+    /// <summary>Windows Firewall profiles that are off in the effective policy (agent 1.23+; null from older agents).</summary>
+    public IReadOnlyList<string>? FirewallOff { get; init; }
+}
+
+/// <summary>The agent's last message when its service stops (agent 1.23+).</summary>
+public sealed record AgentGoodbye(string Reason);
+
+public static class GoodbyeReasons
+{
+    /// <summary>Windows is shutting down or restarting.</summary>
+    public const string Shutdown = "shutdown";
+    /// <summary>The service was stopped while Windows kept running.</summary>
+    public const string Stopped = "stopped";
+
+    public static bool Valid(string? reason) => reason is Shutdown or Stopped;
 }
 
 /// <summary>A device cut off the network by its agent: it can reach only <paramref name="Allowed"/> (the ServerGuard servers, DNS, DHCP).</summary>

@@ -302,6 +302,11 @@ const en = {
   },
   agents: {
     tab: 'Monitored devices (agent)', tabAd: 'Computers in AD', addDevices: 'Add devices', none: 'No agents yet. Click "Add devices" to install the ServerGuard agent on PCs and servers.',
+    quiet: {
+      pause: 'Pause alerts for this device:', h60: '1 h', h240: '4 h', h480: '8 h', resume: 'Resume alerts',
+      until: 'Alerts for this device are paused until {{date}} (by {{by}}).',
+      hint: 'Use it before you stop or reinstall the agent: otherwise a stopped agent on a device that is on is a critical alert.',
+    },
     user: 'Signed-in user', disk: 'Fullest disk', lastUpdate: 'Last Windows update', lastSeen: 'Last report', threats: 'threats', rtOff: 'Protection OFF',
       tr: {
         remove: 'Remove threats', scan: 'Full scan', isolate: 'Isolate device', unisolate: 'Release isolation', isolatedChip: 'Isolated',
@@ -1888,6 +1893,11 @@ const ar: typeof en = {
   },
   agents: {
     tab: 'الأجهزة المراقبة (الوكيل)', tabAd: 'الأجهزة في AD', addDevices: 'إضافة أجهزة', none: 'لا توجد أجهزة مراقبة بعد. اضغط "إضافة أجهزة" لتثبيت وكيل ServerGuard على الأجهزة والسيرفرات.',
+    quiet: {
+      pause: 'أوقف تنبيهات الجهاز ده لمدة:', h60: 'ساعة', h240: '4 ساعات', h480: '8 ساعات', resume: 'رجّع التنبيهات',
+      until: 'تنبيهات الجهاز ده متوقفة لحد {{date}} (بواسطة {{by}}).',
+      hint: 'استخدمه قبل ما توقف الـ Agent أو تعيد تثبيته: غير كده، الـ Agent الواقف على جهاز شغال بيطلع تنبيه خطير.',
+    },
     user: 'المستخدم الحالي', disk: 'أكثر قرص امتلاءً', lastUpdate: 'آخر تحديث Windows', lastSeen: 'آخر تقرير', threats: 'تهديدات', rtOff: 'الحماية متوقفة',
       tr: {
         remove: 'شيل التهديدات', scan: 'فحص كامل', isolate: 'اعزل الجهاز', unisolate: 'فك العزل', isolatedChip: 'معزول',

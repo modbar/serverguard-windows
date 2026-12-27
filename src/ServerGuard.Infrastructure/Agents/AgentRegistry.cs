@@ -55,6 +55,36 @@ public sealed class AgentRecord
     public List<CommandLog> History { get; set; } = [];
     /// <summary>What the agent did on its own (lowered a program, cleaned temp files), oldest first, last 50.</summary>
     public List<PerformanceAction> Actions { get; set; } = [];
+    /// <summary>The agent's last message before its service stopped; cleared by its next report.</summary>
+    public AgentFarewell? Goodbye { get; set; }
+    /// <summary>Alerts about this device are paused until then (the admin's own maintenance).</summary>
+    public DateTimeOffset? QuietUntilUtc { get; set; }
+    public string? QuietBy { get; set; }
+    /// <summary>Which protections this device has had on, so turning one off is noticed (and one never on is not).</summary>
+    public ProtectionMemory Protections { get; set; } = new();
+}
+
+public sealed record AgentFarewell(string Reason, DateTimeOffset At);
+
+public sealed class ProtectionMemory
+{
+    public static readonly IReadOnlyList<string> Profiles = ["Domain", "Private", "Public"];
+    public List<string> FirewallOn { get; set; } = [];
+    public bool AntivirusOn { get; set; }
+    public bool TamperOn { get; set; }
+
+    /// <summary>Remembers what is on in this report. Caller holds the agent lock.</summary>
+    public void Update(AgentReport r)
+    {
+        if (r.FirewallOff is { } off)
+            foreach (var p in Profiles)
+                if (!off.Contains(p, StringComparer.OrdinalIgnoreCase) && !FirewallOn.Contains(p)) FirewallOn.Add(p);
+        if (r.Defender is { } d)
+        {
+            AntivirusOn |= d.AntivirusEnabled;
+            TamperOn |= d.TamperProtected;
+        }
+    }
 }
 
 public sealed record MetricPoint(DateTimeOffset At, double Cpu, double MemoryPercent);
@@ -62,7 +92,8 @@ public sealed record MetricPoint(DateTimeOffset At, double Cpu, double MemoryPer
 public sealed record AgentSummary(
     Guid Id, string MachineName, string? Domain, bool Online, DateTimeOffset? LastSeenUtc, string? LastIp, string? Os, string? AgentVersion,
     double? CpuPercent, double? MemoryPercent, double? WorstDiskPercent, IReadOnlyList<string> LoggedOnUsers, DefenderStatus? Defender,
-    DateTimeOffset? LastUpdateInstalled, bool RebootPending, int PendingCommands, CommandView? LastCommand = null, IsolationState? Isolation = null);
+    DateTimeOffset? LastUpdateInstalled, bool RebootPending, int PendingCommands, CommandView? LastCommand = null, IsolationState? Isolation = null,
+    DateTimeOffset? QuietUntilUtc = null, string? QuietBy = null);
 
 /// <summary>
 /// Enrolled agents. Kept in memory (200+ agents report every minute) and flushed to agents.json periodically;
@@ -169,6 +200,8 @@ public sealed class AgentRegistry(SecretBox secrets, TimeProvider clock, ILogger
                 agent.Hardware = hw;
                 agent.HardwareUpdatedUtc = now;
             }
+            agent.Goodbye = null;
+            agent.Protections.Update(report);
             agent.Last = report with { Software = null, Hardware = null, Results = [], Activity = null, PerformanceActions = null };
             if (report.PerformanceActions is { Count: > 0 } done)
             {
@@ -194,6 +227,43 @@ public sealed class AgentRegistry(SecretBox secrets, TimeProvider clock, ILogger
             var (failover, moveTo) = Routing;
             return new ReportResponse(commands, IntervalSeconds, Failover: failover, MoveTo: moveTo, TimeZoneId: TimeZoneId, Performance: Performance());
         }
+    }
+
+    /// <summary>The agent says its service is stopping (shutdown, or stopped while Windows runs).</summary>
+    public void Goodbye(AgentRecord agent, string reason)
+    {
+        if (!GoodbyeReasons.Valid(reason)) throw new ArgumentException("Unknown reason.", nameof(reason));
+        // Only the first goodbye after a report counts: a later one must not push the shutdown hour forward.
+        lock (agent) agent.Goodbye ??= new AgentFarewell(reason, clock.GetUtcNow());
+        _dirty = true; // flushed within a minute (200 PCs shut down at once at 17:00)
+    }
+
+    /// <summary>Pauses this device's alerts for 15 to 480 minutes; 0 ends the pause. False when there is no such agent.</summary>
+    public bool SetQuiet(Guid id, int minutes, string user)
+    {
+        if (minutes != 0 && minutes is < 15 or > 480) throw new ArgumentOutOfRangeException(nameof(minutes), "Pause alerts for 15 to 480 minutes.");
+        if (!_agents.TryGetValue(id, out var agent)) return false;
+        lock (agent)
+        {
+            agent.QuietUntilUtc = minutes == 0 ? null : clock.GetUtcNow().AddMinutes(minutes);
+            agent.QuietBy = minutes == 0 ? null : user;
+        }
+        Flush();
+        return true;
+    }
+
+    /// <summary>An admin accepted that a protection is off on purpose: forget it was on (kind: fw, av or tamper).</summary>
+    public void ForgetProtection(Guid id, string kind)
+    {
+        if (!_agents.TryGetValue(id, out var agent)) return;
+        lock (agent)
+        {
+            var p = agent.Protections;
+            if (kind == "fw") p.FirewallOn = p.FirewallOn.Except(agent.Last?.FirewallOff ?? [], StringComparer.OrdinalIgnoreCase).ToList();
+            else if (kind == "av") p.AntivirusOn = false;
+            else if (kind == "tamper") p.TamperOn = false;
+        }
+        Flush();
     }
 
     /// <summary>Results the agent sends straight after running a command (instead of waiting for its next report).</summary>
@@ -306,7 +376,8 @@ public sealed class AgentRegistry(SecretBox secrets, TimeProvider clock, ILogger
             r?.AgentVersion, r?.CpuPercent,
             r is { MemoryTotalBytes: > 0 } ? Math.Round(100.0 * r.MemoryUsedBytes / r.MemoryTotalBytes, 1) : null,
             r?.Disks.Where(d => d.TotalBytes > 0).Select(d => Math.Round(100.0 * (d.TotalBytes - d.FreeBytes) / d.TotalBytes, 1)).DefaultIfEmpty().Max(),
-            r?.LoggedOnUsers ?? [], r?.Defender, r?.LastUpdateInstalled, r?.RebootPending ?? false, a.Pending.Count, LastCommand(a), r?.Isolation);
+            r?.LoggedOnUsers ?? [], r?.Defender, r?.LastUpdateInstalled, r?.RebootPending ?? false, a.Pending.Count, LastCommand(a), r?.Isolation,
+            a.QuietUntilUtc > clock.GetUtcNow() ? a.QuietUntilUtc : null, a.QuietUntilUtc > clock.GetUtcNow() ? a.QuietBy : null);
     }
 
     private CommandView? LastCommand(AgentRecord a)

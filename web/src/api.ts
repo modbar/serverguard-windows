@@ -377,6 +377,8 @@ export interface AgentSummary {
   lastUpdateInstalled?: string; rebootPending: boolean; pendingCommands: number; lastCommand?: CommandView | null
   /** Agent 1.21+: whether ServerGuard cut this device off the network. */
   isolation?: IsolationState | null
+  /** Alerts about this device are paused until then (the admin's own maintenance). */
+  quietUntilUtc?: string | null; quietBy?: string | null
 }
 export interface IsolationState { isolated: boolean; since?: string | null; by?: string | null; allowed: string[] }
 export type CommandStatus = 'waiting' | 'received' | 'done' | 'failed' | 'no-reply'
