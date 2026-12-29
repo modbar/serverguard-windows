@@ -20,11 +20,16 @@ public class ImageJoinRunnerTests
         public DiskFacts Facts { get; set; } = ImageJoinAgentTests.Good();
         public IReadOnlyList<string> Problems { get; set; } = [];
         public ImageLeftover? Leftover { get; set; }
+        /// <summary>A real restart stops the agent: the run's token is cancelled. False = a program blocked the restart.</summary>
+        public bool RestartStopsAgent { get; set; } = true;
+        public CancellationTokenSource? Agent { get; set; }
+        public string? CancelAt { get; set; }
 
         private void Step(string name)
         {
             Calls.Add(name);
             if (FailAt == name) throw new IOException(name + " broke");
+            if (CancelAt == name) { Agent?.Cancel(); throw new OperationCanceledException(); }
         }
 
         public Task<ImageInspection> InspectAsync(ImageFlags flags, long imageBytes, bool win11, CancellationToken ct)
@@ -35,12 +40,12 @@ public class ImageJoinRunnerTests
         }
 
         public Task<(bool Ok, string Summary)> CopyAsync(IReadOnlyList<CopyItem> items, CancellationToken ct) { Step("copy"); return Task.FromResult((true, "1 folder")); }
-        public Task<string> PrepareDiskAsync(DiskFacts f, long bytes, CancellationToken ct) { Step("prepare"); return Task.FromResult("S:"); }
+        public Task<string> PrepareDiskAsync(DiskFacts f, long bytes, Guid jobId, CancellationToken ct) { Step("prepare"); return Task.FromResult("S:"); }
         public Task DownloadAsync(Guid jobId, WindowsImageFile file, string volume, CancellationToken ct) { Step("download " + file.Name); return Task.CompletedTask; }
         public Task StageAsync(ResetKitManifest m, ImageTarget t, string volume, CancellationToken ct) { Step("stage"); return Task.CompletedTask; }
         public Task SuspendBitLockerAsync(CancellationToken ct) { Step("suspend"); return Task.CompletedTask; }
         public Task<(string Device, string Loader)> ArmBootAsync(string volume, DiskFacts f, CancellationToken ct) { Step("arm"); return Task.FromResult(("{d}", "{l}")); }
-        public Task RestartAsync(CancellationToken ct) { Step("restart"); return Task.CompletedTask; }
+        public Task RestartAsync(CancellationToken ct) { Step("restart"); if (RestartStopsAgent) Agent?.Cancel(); return Task.CompletedTask; }
         public Task DisarmBootAsync(string device, string loader) { Calls.Add("undo boot"); return Task.CompletedTask; }
         public Task ResumeBitLockerAsync() { Calls.Add("undo bitlocker"); return Task.CompletedTask; }
         public Task RemovePartitionAndGrowAsync(string volume) { Calls.Add("undo partition"); return Task.CompletedTask; }
@@ -71,8 +76,13 @@ public class ImageJoinRunnerTests
         public Task<ResetKitManifest> Kit(Guid _) => Task.FromResult(Kits.Count > 0 ? Kits.Dequeue()() : Manifest());
     }
 
-    private static Task<(bool Ok, string Output)> Run(FakeSystem sys, Server server, string? arg = null, CancellationToken ct = default) =>
-        ImageJoinRunner.RunAsync(arg ?? Arg, server.Report, server.Kit, sys, TimeSpan.Zero, ct, askAgainEvery: TimeSpan.Zero);
+    private static Task<(bool Ok, string Output)> Run(FakeSystem sys, Server server, string? arg = null, CancellationToken ct = default)
+    {
+        var agent = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        sys.Agent = agent;
+        return ImageJoinRunner.RunAsync(arg ?? Arg, server.Report, server.Kit, sys, TimeSpan.Zero, agent.Token, askAgainEvery: TimeSpan.Zero,
+            restartGrace: TimeSpan.FromMilliseconds(50));
+    }
 
     [Fact]
     public async Task Run_HappyPath_OrderAndRestart()
@@ -81,7 +91,7 @@ public class ImageJoinRunnerTests
         var server = new Server();
         var (ok, _) = await Run(sys, server);
         Assert.True(ok);
-        Assert.Equal(["inspect", "copy", "prepare", "download boot.wim", "download boot.sdi", "download install.wim", "stage", "arm", "restart"], sys.Calls);
+        Assert.Equal(["inspect", "copy", "prepare", "download boot.wim", "download boot.sdi", "download install.wim", "copy", "stage", "arm", "restart"], sys.Calls);
         Assert.Equal(
             [ResetJobStates.Checking, ResetJobStates.CopyingFiles, ResetJobStates.PreparingDisk, ResetJobStates.DownloadingImage, ResetJobStates.StagingKit,
              ResetJobStates.Installing],
@@ -152,8 +162,10 @@ public class ImageJoinRunnerTests
         using var cts = new CancellationTokenSource();
         server.Kits.Enqueue(() => Manifest());
         server.Kits.Enqueue(() => { cts.Cancel(); return Manifest(waiting: true); });
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Run(sys, server, ct: cts.Token));
+        var (ok, _) = await Run(sys, server, ct: cts.Token);
+        Assert.False(ok);
         Assert.Equal(["undo partition"], sys.Calls.Where(c => c.StartsWith("undo", StringComparison.Ordinal)));
+        Assert.Contains(server.Reports, r => !r.Ok && r.Detail!.Contains("agent stopped"));
     }
 
     [Fact]
@@ -220,5 +232,39 @@ public class ImageJoinRunnerTests
         Assert.False(await ImageJoinRunner.RecoverAsync(sys, server.Report, default));
         Assert.Empty(server.Reports);
         Assert.Empty(sys.Calls);
+    }
+
+    [Fact]
+    public async Task Run_CopiesTheUsersFoldersAgain_RightBeforeStaging()
+    {
+        // The download (and the wait for the distribution point) can take hours: files saved meanwhile must not be lost.
+        var sys = new FakeSystem();
+        await Run(sys, new Server());
+        var lastCopy = sys.Calls.LastIndexOf("copy");
+        Assert.True(lastCopy > sys.Calls.IndexOf("download install.wim"));
+        Assert.Equal(lastCopy + 1, sys.Calls.IndexOf("stage"));
+    }
+
+    [Fact]
+    public async Task Run_AgentStopsMidway_UndoesAndReportsFailed()
+    {
+        var sys = new FakeSystem { CancelAt = "download install.wim" };
+        var server = new Server();
+        var (ok, _) = await Run(sys, server);
+        Assert.False(ok);
+        Assert.Contains("undo partition", sys.Calls);
+        Assert.Contains(server.Reports, r => !r.Ok && r.State == ResetJobStates.DownloadingImage && r.Detail!.Contains("agent stopped"));
+    }
+
+    [Fact]
+    public async Task Run_RestartBlocked_DisarmsAndFails()
+    {
+        var sys = new FakeSystem { RestartStopsAgent = false };
+        var server = new Server();
+        var (ok, output) = await Run(sys, server);
+        Assert.False(ok);
+        Assert.Contains("did not restart", output);
+        Assert.Equal(["undo boot", "undo partition"], sys.Calls.Where(c => c.StartsWith("undo", StringComparison.Ordinal)));
+        Assert.Contains(server.Reports, r => !r.Ok && r.State == ResetJobStates.Installing);
     }
 }

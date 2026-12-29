@@ -33,7 +33,7 @@ public static class ImageChecks
         if (!f.Architecture.Equals("AMD64", StringComparison.OrdinalIgnoreCase) && !f.Architecture.Equals("x64", StringComparison.OrdinalIgnoreCase))
             p.Add($"This PC is {f.Architecture}; the server's image is for x64 PCs.");
         if (f.Dynamic) p.Add("C: is on a dynamic disk; this is not supported.");
-        if (mbr && f.PrimaryCount >= 4 && !f.HasExtended)
+        if (mbr && f.PrimaryCount + (f.HasExtended ? 1 : 0) >= 4) // the extended partition takes a slot; SGIMAGE needs a new primary
             p.Add("The disk already has four primary partitions (MBR): there is no room for the temporary partition.");
         if (mbr && f.OsIsActiveSystemPartition)
             p.Add("C: also holds the boot files (no separate system partition): formatting it would leave the PC unable to start.");

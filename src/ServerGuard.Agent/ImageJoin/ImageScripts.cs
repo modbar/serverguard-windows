@@ -48,6 +48,37 @@ public static partial class ImageScripts
     /// <summary>The id in bcdedit's "The entry {…} was successfully created." (any language).</summary>
     public static string? ParseCreatedId(string output) => BraceGuid().Match(output) is { Success: true } m ? m.Value.ToLowerInvariant() : null;
 
+    /// <summary>The PowerShell that shrinks C: and makes SGIMAGE right after it (so WinPE can grow C: back over it). Numbers only. The
+    /// root is closed to everyone but SYSTEM and Administrators: WinPE runs what is on it with full access to the disks.</summary>
+    public static string PrepareDiskScript(DiskFacts f, long bytes, Guid jobId)
+    {
+        const long mb = 1L << 20;
+        bytes = (bytes + mb - 1) / mb * mb;
+        var newSize = (f.Size - bytes) / mb * mb;
+        return $$"""
+            $ErrorActionPreference = 'Stop'
+            Resize-Partition -DiskNumber {{f.DiskNumber}} -PartitionNumber {{f.PartitionNumber}} -Size {{newSize}}
+            $n = $null
+            try {
+              $n = New-Partition -DiskNumber {{f.DiskNumber}} -Offset {{f.Offset + newSize}} -Size {{bytes}} -AssignDriveLetter
+              Format-Volume -Partition $n -FileSystem NTFS -NewFileSystemLabel '{{WindowsImageSystemLabel}}' -Confirm:$false | Out-Null
+              $l = (Get-Partition -DiskNumber {{f.DiskNumber}} -PartitionNumber $n.PartitionNumber).DriveLetter
+              & icacls.exe "$($l):\" /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
+              if ($LASTEXITCODE -ne 0) { throw "icacls failed on $($l):" }
+              Set-Content -LiteralPath "$($l):\sg-job-id.txt" -Value 'job {{jobId:N}}' -Encoding ASCII
+              "letter=$l"
+            } catch {
+              if ($n) { Remove-Partition -DiskNumber {{f.DiskNumber}} -PartitionNumber $n.PartitionNumber -Confirm:$false -ErrorAction SilentlyContinue }
+              $max = (Get-PartitionSupportedSize -DiskNumber {{f.DiskNumber}} -PartitionNumber {{f.PartitionNumber}}).SizeMax
+              Resize-Partition -DiskNumber {{f.DiskNumber}} -PartitionNumber {{f.PartitionNumber}} -Size $max
+              throw
+            }
+            """;
+    }
+
+    /// <summary>The temporary partition's label (WinPE's startnet.cmd and the leftover check look for it).</summary>
+    public const string WindowsImageSystemLabel = "SGIMAGE";
+
     /// <summary>Our entries in <c>bcdedit /enum all</c> (found by their descriptions, which are ours; the labels are translated).</summary>
     public static IReadOnlyList<string> OurBcdEntries(string enumOutput) =>
         [.. System.Text.RegularExpressions.Regex.Split(enumOutput.Replace("\r\n", "\n"), @"\n\s*\n")
@@ -84,8 +115,14 @@ public static partial class ImageScripts
         L($"(echo select disk {t.Disk}& echo uniqueid disk& echo select partition {t.Partition}& echo detail partition) > X:\\sg-check.txt");
         L(@"diskpart /s X:\sg-check.txt > X:\sg-detail.txt 2>&1");
         L($@"type X:\sg-detail.txt >> {log}");
-        if (!string.IsNullOrEmpty(t.DiskId)) L($"findstr /i /c:\"{Safe(t.DiskId, "")}\" X:\\sg-detail.txt >nul || goto mismatch");
-        L($"findstr /c:\" {t.Offset}\" X:\\sg-detail.txt >nul || goto mismatch");
+        if (string.IsNullOrEmpty(t.DiskId))
+        {
+            L($@"echo no disk id in the job: refusing to format >> {log}");
+            L("goto mismatch");
+        }
+        else L($"findstr /i /c:\"{Safe(t.DiskId, "")}\" X:\\sg-detail.txt >nul || goto mismatch");
+        // The whole number: " 105906176" must not match " 1059061760000".
+        L($"findstr /r /c:\" {t.Offset} *$\" X:\\sg-detail.txt >nul || goto mismatch");
         L("");
         L("rem 3. Format the old C: and put the new Windows on it.");
         L($"(echo select disk {t.Disk}& echo select partition {t.Partition}& echo format fs=ntfs quick label=Windows& echo remove all noerr& echo assign letter=W) > X:\\sg-format.txt");

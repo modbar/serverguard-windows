@@ -39,18 +39,30 @@ public sealed partial class WindowsImageService(IImageTools tools, SecretBox sec
         public string? SealedKey { get; set; }
         public DateTimeOffset? UpdatedUtc { get; set; }
         public string? UpdatedBy { get; set; }
+        /// <summary>The image's folder under windows-image (a new one per extraction, so files still being served are never touched).</summary>
+        public string? Folder { get; set; }
     }
 
     private readonly string _root = JsonFile.PathOf("windows-image");
     private readonly Lock _lock = new();
     private string RecordFile => Path.Combine(_root, "windows-image.json");
     private string IsoFile => Path.Combine(_root, "upload.iso");
-    private string FilesDir => Path.Combine(_root, "files");
+    private string FolderOf(Record r) => Path.Combine(_root, r.Folder ?? "files");
+    private volatile bool _extracting;
 
     /// <summary>The extraction running in the background (completed when none is).</summary>
     public Task Extraction { get; private set; } = Task.CompletedTask;
 
-    private Record Load() => JsonFile.Load<Record>(RecordFile) ?? new Record();
+    private Record Load()
+    {
+        var r = JsonFile.Load<Record>(RecordFile) ?? new Record();
+        if (r.State == WindowsImageStates.Extracting && !_extracting)
+        {
+            r.State = WindowsImageStates.Failed; // the server stopped during the extraction
+            r.Error = "The server restarted during the extraction; choose the edition again.";
+        }
+        return r;
+    }
 
     private void Save(Record r, string actor)
     {
@@ -111,6 +123,7 @@ public sealed partial class WindowsImageService(IImageTools tools, SecretBox sec
                 throw new ArgumentException($"{edition.Name} is {edition.Architecture}; only x64 PCs are supported.");
             r.State = WindowsImageStates.Extracting;
             r.Error = null;
+            _extracting = true;
             Save(r, actor);
         }
         Extraction = Task.Run(() => ExtractAsync(edition, actor), CancellationToken.None);
@@ -133,17 +146,20 @@ public sealed partial class WindowsImageService(IImageTools tools, SecretBox sec
             }
             lock (_lock)
             {
-                if (Directory.Exists(FilesDir)) Directory.Delete(FilesDir, recursive: true);
-                Directory.Move(work, FilesDir);
-                var mount = Path.Combine(FilesDir, "mount");
+                var folder = "files-" + Guid.NewGuid().ToString("N")[..8];
+                Directory.Move(work, Path.Combine(_root, folder));
+                var mount = Path.Combine(_root, folder, "mount");
                 if (Directory.Exists(mount)) Directory.Delete(mount, recursive: true);
                 File.Delete(IsoFile);
                 var r = Load();
+                r.Folder = folder;
                 r.State = WindowsImageStates.Ready;
                 r.Image = new WindowsImage(edition.Index, edition.Name, edition.Version, edition.Language, files);
                 r.Editions = [];
                 r.IsoName = null;
                 Save(r, actor);
+                _extracting = false;
+                DeleteOldFolders(folder);
             }
             logger.LogInformation("Windows image ready: {Edition} {Version} {Language}", edition.Name, edition.Version, edition.Language);
         }
@@ -153,11 +169,25 @@ public sealed partial class WindowsImageService(IImageTools tools, SecretBox sec
             try { if (Directory.Exists(work)) Directory.Delete(work, recursive: true); } catch (IOException) { }
             lock (_lock)
             {
+                _extracting = false;
                 var r = Load();
                 r.State = WindowsImageStates.Failed;
                 r.Error = ex.Message;
                 Save(r, actor);
             }
+        }
+    }
+
+    /// <summary>Earlier images' folders, best effort: one still being served (a branch downloading it) stays until the next time.</summary>
+    private void DeleteOldFolders(string? keep)
+    {
+        if (!Directory.Exists(_root)) return;
+        foreach (var dir in Directory.GetDirectories(_root))
+        {
+            var name = Path.GetFileName(dir);
+            if (name == keep || name == "files-new" || !(name == "files" || name.StartsWith("files-", StringComparison.Ordinal))) continue;
+            try { Directory.Delete(dir, recursive: true); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { logger.LogInformation("Old Windows image folder {Dir} is in use; deleted later", name); }
         }
     }
 
@@ -185,7 +215,8 @@ public sealed partial class WindowsImageService(IImageTools tools, SecretBox sec
     public string? FilePath(string sha256)
     {
         var f = Ready()?.Files.FirstOrDefault(x => x.Sha256.Equals(sha256, StringComparison.OrdinalIgnoreCase));
-        return f is null ? null : Path.Combine(FilesDir, f.Name);
+        if (f is null) return null;
+        lock (_lock) return Path.Combine(FolderOf(Load()), f.Name);
     }
 
     /// <summary>The image as distribution point content.</summary>
@@ -197,11 +228,11 @@ public sealed partial class WindowsImageService(IImageTools tools, SecretBox sec
         lock (_lock)
         {
             if (Load().State == WindowsImageStates.Extracting) throw new InvalidOperationException("An edition is being extracted; wait for it to finish.");
-            if (Directory.Exists(FilesDir)) Directory.Delete(FilesDir, recursive: true);
             if (File.Exists(IsoFile)) File.Delete(IsoFile);
             var key = Load().SealedKey;
             File.Delete(RecordFile);
             if (key is not null) Save(new Record { SealedKey = key }, actor);
+            DeleteOldFolders(null);
             logger.LogInformation("Windows image deleted by {Actor}", actor);
         }
     }

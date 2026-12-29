@@ -203,4 +203,36 @@ public sealed class WindowsImageServiceTests : IDisposable
             """;
         Assert.Equal(("x64", "10.0.26100", "ar-SA"), DismImageTools.ParseDetail(detail));
     }
+
+    [Fact]
+    public async Task Extracting_WhenTheServerRestarted_BecomesFailed()
+    {
+        await Upload();
+        await _svc.ChooseEditionAsync(2, "admin", default);
+        await _svc.Extraction;
+        var record = Path.Combine(_dir, "windows-image", "windows-image.json");
+        File.WriteAllText(record, File.ReadAllText(record).Replace("\"ready\"", "\"extracting\""));
+        var restarted = new WindowsImageService(_tools, new Infrastructure.Storage.SecretBox(new FakeMachineProtector()),
+            new ManualClock(new DateTimeOffset(2026, 12, 29, 9, 0, 0, TimeSpan.Zero)), NullLogger<WindowsImageService>.Instance);
+        var v = restarted.View();
+        Assert.Equal(WindowsImageStates.Failed, v.State);
+        Assert.Contains("restarted", v.Error);
+    }
+
+    [Fact]
+    public async Task NewImage_WhileAnOldFileIsBeingServed_StillBecomesReady()
+    {
+        await Ready(2);
+        var old = _svc.FilePath(Sha("windows 2"))!;
+        await using (var serving = File.OpenRead(old)) // a branch is still downloading the old install.wim
+        {
+            await Upload();
+            await _svc.ChooseEditionAsync(1, "admin", default);
+            await _svc.Extraction;
+            Assert.Equal(WindowsImageStates.Ready, _svc.View().State);
+            Assert.Equal("Windows 11 Home", _svc.Ready()!.Edition);
+            Assert.True(File.Exists(_svc.FilePath(Sha("windows 1"))));
+            Assert.True(File.Exists(_svc.FilePath(Sha("pe"))));
+        }
+    }
 }

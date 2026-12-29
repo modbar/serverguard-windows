@@ -158,7 +158,7 @@ public sealed class AgentWorker : Microsoft.Extensions.Hosting.BackgroundService
         _sysmon.Tick(client, config.AgentId, secret, stoppingToken);      // background, every 5 minutes
         _dp.Tick(client, config.AgentId, secret, stoppingToken);          // background, every 5 minutes (branch distribution point)
         if (OperatingSystem.IsWindows() && Interlocked.Exchange(ref _imageLeftoverChecked, 1) == 0)
-            _ = RecoverImageAsync(client, config.AgentId, secret, stoppingToken); // once per start: a fresh install that did not happen
+            await RecoverImageAsync(client, config.AgentId, secret, stoppingToken); // once per start, before any command: a fresh install that did not happen
         foreach (var cmd in response.Commands)
         {
             AgentLog.Write($"Command {cmd.Type} from {cmd.CreatedBy}");
@@ -187,6 +187,14 @@ public sealed class AgentWorker : Microsoft.Extensions.Hosting.BackgroundService
 
     private int _resetRunning;
     private int _imageLeftoverChecked;
+
+    /// <summary>An image step report with its own short timeout: the last one ("the agent stopped… everything was undone") is sent while
+    /// the agent is stopping, when the worker's token is already cancelled.</summary>
+    private static async Task ReportImageStepAsync(ServerClient client, Guid agentId, string secret, ServerGuard.Core.Join.ResetStepReport s)
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        await client.ReportResetStepAsync(agentId, secret, s, cts.Token);
+    }
 
     /// <summary>A temporary SGIMAGE partition from a fresh install that did not happen (WinPE refused the partition, or the agent stopped):
     /// reported to the server as failed, with WinPE's log, and removed.</summary>
@@ -222,7 +230,7 @@ public sealed class AgentWorker : Microsoft.Extensions.Hosting.BackgroundService
                         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or IOException) { }
                 }
                 else if (cmd.Type == AgentCommandTypes.ImageAndJoin)
-                    r = await ImageJoin.ImageJoinRunner.RunAsync(cmd.Argument, s => client.ReportResetStepAsync(agentId, secret, s, ct),
+                    r = await ImageJoin.ImageJoinRunner.RunAsync(cmd.Argument, s => ReportImageStepAsync(client, agentId, secret, s),
                         job => client.GetResetKitAsync(agentId, secret, job, ct), new ImageJoin.WindowsImageSystem(client, agentId, secret, _bitlocker),
                         ImageJoin.ImageJoinRunner.BeforeRestart, ct);
                 else

@@ -26,7 +26,10 @@ public class ImageJoinAgentTests
         var mbr = Good() with { PartitionStyle = "MBR", Firmware = "BIOS", PrimaryCount = 4 };
         Assert.Contains(ImageChecks.Problems(mbr, Need, false, false), p => p.Contains("four primary", StringComparison.OrdinalIgnoreCase));
         Assert.Empty(ImageChecks.Problems(mbr with { PrimaryCount = 3 }, Need, false, false));
-        Assert.Empty(ImageChecks.Problems(mbr with { HasExtended = true }, Need, false, false));
+        // The extended partition takes one of the four MBR slots too.
+        Assert.Contains(ImageChecks.Problems(mbr with { PrimaryCount = 3, HasExtended = true }, Need, false, false),
+            p => p.Contains("four primary", StringComparison.OrdinalIgnoreCase));
+        Assert.Empty(ImageChecks.Problems(mbr with { PrimaryCount = 2, HasExtended = true }, Need, false, false));
     }
 
     [Fact]
@@ -139,7 +142,7 @@ public class ImageJoinAgentTests
     {
         var s = ImageScripts.InstallCmd(Gpt(), Job, "ar-SA");
         var format = At(s, "format fs=ntfs");
-        Assert.True(At(s, "findstr /c:\" 629145600\"") < format);
+        Assert.True(At(s, "findstr /r /c:\" 629145600 *$\"") < format);
         Assert.True(At(s, "findstr /i /c:\"{11111111-2222-3333-4444-555555555555}\"") < format);
         Assert.True(At(s, "select disk 0") < format);
         Assert.True(At(s, "select partition 3") < format);
@@ -178,7 +181,7 @@ public class ImageJoinAgentTests
     {
         var s = ImageScripts.InstallCmd(Mbr(), Job, "en-US");
         Assert.Contains("findstr /i /c:\"1A2B3C4D\"", s);
-        Assert.Contains("findstr /c:\" 105906176\"", s);
+        Assert.Contains("findstr /r /c:\" 105906176 *$\"", s);
         Assert.Contains("select disk 1", s);
         Assert.Contains("/f BIOS", s);
     }
@@ -298,5 +301,44 @@ public class ImageJoinAgentTests
             + "Device options\r\nidentifier              {1cb3b571-2f2e-4343-a879-d86a476d7215}\r\ndescription             ServerGuard ramdisk\r\n\r\n"
             + "Windows Boot Loader\r\nidentifier              {current}\r\ndescription             Windows 11\r\n";
         Assert.Equal(["{0cb3b571-2f2e-4343-a879-d86a476d7215}", "{1cb3b571-2f2e-4343-a879-d86a476d7215}"], ImageScripts.OurBcdEntries(output));
+    }
+
+    [Fact]
+    public void InstallScript_Offset_MatchesTheWholeNumber()
+    {
+        var script = ImageScripts.InstallCmd(Mbr(), Guid.Empty, "en-US");
+        Assert.Contains("findstr /r /c:\" 105906176 *$\" X:\\sg-detail.txt >nul || goto mismatch", script);
+        Assert.DoesNotContain("findstr /c:\" 105906176\"", script);
+    }
+
+    [Fact]
+    public void InstallScript_NoDiskId_NeverFormats()
+    {
+        var script = ImageScripts.InstallCmd(Mbr() with { DiskId = null }, Guid.Empty, "en-US");
+        var check = script.IndexOf("sg-detail.txt", StringComparison.Ordinal);
+        var format = script.IndexOf("sg-format.txt", StringComparison.Ordinal);
+        Assert.Contains("goto mismatch", script[check..format]);
+        Assert.Contains("no disk id", script[check..format], StringComparison.OrdinalIgnoreCase);
+        Assert.Matches(@"(?m)^goto mismatch\r?$", script[check..format]);
+    }
+
+    [Fact]
+    public void PrepareDiskScript_LocksTheTemporaryPartition_AndCleansUpOnFailure()
+    {
+        var job = Guid.Parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+        var script = ImageScripts.PrepareDiskScript(Good(), 8 * Gb, job);
+        Assert.Contains("Resize-Partition -DiskNumber 0 -PartitionNumber 3 -Size", script);
+        Assert.Contains("-Offset", script);
+        // Only SYSTEM and Administrators may write what WinPE runs.
+        Assert.Contains("/inheritance:r", script);
+        Assert.Contains("*S-1-5-18:(OI)(CI)F", script);
+        Assert.Contains("*S-1-5-32-544:(OI)(CI)F", script);
+        // The job id is on the partition from the start, so a run cut short is reported at the next agent start.
+        Assert.Contains("sg-job-id.txt", script);
+        Assert.Contains(job.ToString("N"), script);
+        // A failure after New-Partition removes the new partition before growing C: back.
+        var catchAt = script.IndexOf("catch", StringComparison.Ordinal);
+        Assert.True(script.IndexOf("Remove-Partition", catchAt, StringComparison.Ordinal) > catchAt);
+        Assert.True(script.IndexOf("Remove-Partition", catchAt, StringComparison.Ordinal) < script.IndexOf("SizeMax", catchAt, StringComparison.Ordinal));
     }
 }

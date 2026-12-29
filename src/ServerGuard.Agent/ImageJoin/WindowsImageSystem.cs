@@ -12,7 +12,7 @@ namespace ServerGuard.Agent.ImageJoin;
 [SupportedOSPlatform("windows")]
 public sealed partial class WindowsImageSystem(ServerClient client, Guid agentId, string secret, BitLocker.BitLockerManager bitlocker) : IImageSystem
 {
-    public const string Label = "SGIMAGE";
+    public const string Label = ImageScripts.WindowsImageSystemLabel;
     /// <summary>Room for the PC's exported (third-party) drivers on the temporary partition.</summary>
     private const long DriverEstimate = 3L << 30;
     private static readonly TimeSpan Long = TimeSpan.FromMinutes(30);
@@ -85,24 +85,9 @@ public sealed partial class WindowsImageSystem(ServerClient client, Guid agentId
 
     // ---------------- the temporary partition ----------------
 
-    public async Task<string> PrepareDiskAsync(DiskFacts f, long bytes, CancellationToken ct)
+    public async Task<string> PrepareDiskAsync(DiskFacts f, long bytes, Guid jobId, CancellationToken ct)
     {
-        bytes = RoundUpMb(bytes);
-        var newSize = (f.Size - bytes) / (1L << 20) * (1L << 20);
-        // Numbers only in the script. The new partition goes right after C: so that WinPE can grow C: over it at the end.
-        var script = $$"""
-            $ErrorActionPreference = 'Stop'
-            Resize-Partition -DiskNumber {{f.DiskNumber}} -PartitionNumber {{f.PartitionNumber}} -Size {{newSize}}
-            try {
-              $n = New-Partition -DiskNumber {{f.DiskNumber}} -Offset {{f.Offset + newSize}} -Size {{bytes}} -AssignDriveLetter
-              Format-Volume -Partition $n -FileSystem NTFS -NewFileSystemLabel '{{Label}}' -Confirm:$false | Out-Null
-              "letter=$((Get-Partition -DiskNumber {{f.DiskNumber}} -PartitionNumber $n.PartitionNumber).DriveLetter)"
-            } catch {
-              $max = (Get-PartitionSupportedSize -DiskNumber {{f.DiskNumber}} -PartitionNumber {{f.PartitionNumber}}).SizeMax
-              Resize-Partition -DiskNumber {{f.DiskNumber}} -PartitionNumber {{f.PartitionNumber}} -Size $max
-              throw
-            }
-            """;
+        var script = ImageScripts.PrepareDiskScript(f, bytes, jobId);
         var (ok, output) = await PowerShellAsync(script, Long, ct);
         var m = LetterLine().Match(output);
         if (!ok || !m.Success) throw new IOException("The temporary partition could not be made: " + output.Trim());
@@ -152,13 +137,17 @@ public sealed partial class WindowsImageSystem(ServerClient client, Guid agentId
             await Task.Delay(wait, ct);
             waited += wait;
         }
-        await using var s = File.OpenRead(target);
-        if (!Convert.ToHexString(await SHA256.HashDataAsync(s, ct)).Equals(file.Sha256, StringComparison.OrdinalIgnoreCase))
+        if (!await MatchesAsync(target, file.Sha256, ct))
         {
-            s.Close();
             File.Delete(target);
             throw new IOException($"{file.Name}: the downloaded file does not match the server's image (SHA-256).");
         }
+    }
+
+    private static async Task<bool> MatchesAsync(string path, string sha256, CancellationToken ct)
+    {
+        await using var s = File.OpenRead(path);
+        return Convert.ToHexString(await SHA256.HashDataAsync(s, ct)).Equals(sha256, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>From HQ over the branch link: resumes where a broken transfer stopped, up to 20 tries.</summary>
@@ -186,6 +175,10 @@ public sealed partial class WindowsImageSystem(ServerClient client, Guid agentId
     public async Task StageAsync(ResetKitManifest m, ImageTarget t, string volume, CancellationToken ct)
     {
         var root = $"{Letter(volume)}:\\";
+        // Once more, right before the boot entry: WinPE runs these with full access to the disks.
+        foreach (var f in m.Image?.Files ?? [])
+            if (!await MatchesAsync(ImageFacts.PathOn($"{Letter(volume)}:", f.Name), f.Sha256, ct))
+                throw new IOException($"{f.Name} changed on the temporary partition after the download.");
         var drivers = Path.Combine(root, "drivers");
         Directory.CreateDirectory(drivers);
         await RunAsync(Path.Combine(Environment.SystemDirectory, "pnputil.exe"), ["/export-driver", "*", drivers], Long, ct);
@@ -235,7 +228,7 @@ public sealed partial class WindowsImageSystem(ServerClient client, Guid agentId
     }
 
     public Task RestartAsync(CancellationToken ct) =>
-        RunAsync(Path.Combine(Environment.SystemDirectory, "shutdown.exe"), ["/r", "/t", "0", "/c", "ServerGuard: installing a fresh Windows"], TimeSpan.FromMinutes(1), ct);
+        RunAsync(Path.Combine(Environment.SystemDirectory, "shutdown.exe"), ["/r", "/f", "/t", "15", "/c", "ServerGuard: installing a fresh Windows"], TimeSpan.FromMinutes(1), ct);
 
     // ---------------- leftovers ----------------
 
@@ -259,8 +252,12 @@ public sealed partial class WindowsImageSystem(ServerClient client, Guid agentId
         string? log = null;
         try
         {
-            var marker = Path.Combine(root, ImageScripts.MarkerFile);
-            if (File.Exists(marker) && MarkerJob().Match(await File.ReadAllTextAsync(marker, ct)) is { Success: true } j) job = Guid.ParseExact(j.Groups[1].Value, "N");
+            foreach (var name in new[] { ImageScripts.MarkerFile, "sg-job-id.txt" })
+            {
+                var marker = Path.Combine(root, name);
+                if (job is null && File.Exists(marker) && MarkerJob().Match(await File.ReadAllTextAsync(marker, ct)) is { Success: true } j)
+                    job = Guid.ParseExact(j.Groups[1].Value, "N");
+            }
             var logFile = Path.Combine(root, ImageScripts.LogFile);
             if (File.Exists(logFile)) log = await File.ReadAllTextAsync(logFile, ct);
         }

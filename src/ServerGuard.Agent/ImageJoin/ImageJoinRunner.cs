@@ -19,7 +19,8 @@ public interface IImageSystem
     Task<ImageInspection> InspectAsync(ImageFlags flags, long imageBytes, bool win11, CancellationToken ct);
     Task<(bool Ok, string Summary)> CopyAsync(IReadOnlyList<CopyItem> items, CancellationToken ct);
     /// <summary>Shrinks C: and makes the SGIMAGE partition right after it; returns its drive (e.g. "S:"). Undoes its own half-done work.</summary>
-    Task<string> PrepareDiskAsync(DiskFacts f, long bytes, CancellationToken ct);
+    /// <summary>Shrinks C: and makes the SGIMAGE partition (only SYSTEM and Administrators may write it), with the job id on it.</summary>
+    Task<string> PrepareDiskAsync(DiskFacts f, long bytes, Guid jobId, CancellationToken ct);
     /// <summary>One image file into the partition: from its sources (the branch DP) or HQ, resumable, SHA-256 checked.</summary>
     Task DownloadAsync(Guid jobId, WindowsImageFile file, string volume, CancellationToken ct);
     /// <summary>Drivers, the job file and marker, WinPE's script and Part 1's kit (for the new Windows) into the partition.</summary>
@@ -55,8 +56,11 @@ public static class ImageJoinRunner
     /// Each step is reported. Until the restart is issued, a failure, a cancel on the server or the agent stopping undoes, in reverse, all
     /// that was done: the boot entry, the BitLocker suspension, the partition. The restart waits for the server to confirm "installing".
     /// </summary>
+    /// <summary>How long the agent may still be running after it asked for the restart into WinPE.</summary>
+    public static readonly TimeSpan RestartGrace = TimeSpan.FromMinutes(15);
+
     public static async Task<(bool Ok, string Output)> RunAsync(string? argument, Func<ResetStepReport, Task> report, Func<Guid, Task<ResetKitManifest>> kit,
-        IImageSystem sys, TimeSpan beforeRestart, CancellationToken ct, TimeSpan? askAgainEvery = null)
+        IImageSystem sys, TimeSpan beforeRestart, CancellationToken ct, TimeSpan? askAgainEvery = null, TimeSpan? restartGrace = null)
     {
         if (!TryParseArgument(argument, out var job, out var flags)) return (false, "Invalid install job.");
         async Task<(bool, string)> Fail(string state, string why)
@@ -99,7 +103,7 @@ public static class ImageJoinRunner
         try
         {
             await Safe(report, new ResetStepReport(job, step, true, null));
-            volume = await sys.PrepareDiskAsync(inspection.Facts, inspection.NeedBytes, ct);
+            volume = await sys.PrepareDiskAsync(inspection.Facts, inspection.NeedBytes, job, ct);
             await Safe(report, new ResetStepReport(job, step, true, $"SGIMAGE {inspection.NeedBytes / (1L << 30)} GB on {volume}"));
 
             step = ResetJobStates.DownloadingImage;
@@ -133,6 +137,10 @@ public static class ImageJoinRunner
 
             step = ResetJobStates.StagingKit;
             await Safe(report, new ResetStepReport(job, step, true, null));
+            // Again, right before the format: the download (and the wait for the distribution point) can take hours.
+            var (again, againSummary) = await sys.CopyAsync(inspection.Copy, ct);
+            if (!again) throw new IOException("The users' folders could not be copied again: " + againSummary);
+            await Safe(report, new ResetStepReport(job, step, true, "users' folders copied again: " + againSummary));
             await sys.StageAsync(manifest, ImageChecks.Target(inspection.Facts), volume, ct);
             if (inspection.Facts.OsEncrypted) { await sys.SuspendBitLockerAsync(ct); suspended = true; }
             boot = await sys.ArmBootAsync(volume, inspection.Facts, ct);
@@ -152,12 +160,27 @@ public static class ImageJoinRunner
         {
             return await Fail(step, ex.Message);
         }
+        catch (OperationCanceledException) when (!restarted)
+        {
+            // The agent is stopping (shutdown, update): say so now, or the job would wait for nothing until it expires.
+            await UndoAsync(sys, volume, boot, suspended);
+            volume = null; boot = null; suspended = false;
+            await Safe(report, new ResetStepReport(job, step, false, "The agent stopped (the PC shut down or the agent was updated) before the install: everything was undone."));
+            return (false, "The agent stopped before the install: everything was undone.");
+        }
         finally
         {
             if (!restarted) await UndoAsync(sys, volume, boot, suspended);
         }
         AgentLog.Write("Fresh Windows: restarting into WinPE");
-        return (true, "Restarting into WinPE: Windows is installed and the PC comes back by itself.");
+        // A restart stops this agent. Still running after the grace = a program blocked it: disarm, or WinPE would format C: at some
+        // later restart nobody expects.
+        try { await Task.Delay(restartGrace ?? RestartGrace, ct); }
+        catch (OperationCanceledException) { return (true, "Restarting into WinPE: Windows is installed and the PC comes back by itself."); }
+        await UndoAsync(sys, volume, boot, suspended);
+        const string blocked = "The PC did not restart (a program blocked it): nothing was installed and everything was undone.";
+        await Safe(report, new ResetStepReport(job, ResetJobStates.Installing, false, blocked));
+        return (false, blocked);
     }
 
     private static async Task UndoAsync(IImageSystem sys, string? volume, (string Device, string Loader)? boot, bool suspended)
