@@ -15,6 +15,7 @@ public sealed record DpContentItem(string Sha256, long Size, string Kind, string
 public static class DpContentKinds
 {
     public const string Package = "package";
+    public const string Image = "image";
 }
 
 /// <summary>What the distribution point holds after a sync pass.</summary>

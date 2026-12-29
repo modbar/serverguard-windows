@@ -11,7 +11,13 @@ public static class ResetJobStates
     public const string Requested = "requested";
     public const string Checking = "checking";
     public const string CopyingFiles = "copying-files";
+    /// <summary>Image mode: C: is shrunk and the temporary SGIMAGE partition made.</summary>
+    public const string PreparingDisk = "preparing-disk";
+    /// <summary>Image mode: the Windows image comes from the distribution point or HQ (or waits for the DP).</summary>
+    public const string DownloadingImage = "downloading-image";
     public const string StagingKit = "staging-kit";
+    /// <summary>Image mode: the PC restarted into WinPE, which installs the new Windows (the point of no return, like Resetting).</summary>
+    public const string Installing = "installing";
     public const string Resetting = "resetting";
     /// <summary>After the reset: the agent is installed again (before the domain join).</summary>
     public const string AgentBack = "agent-back";
@@ -22,12 +28,24 @@ public static class ResetJobStates
     public const string Cancelled = "cancelled";
 
     /// <summary>Order of the states a job moves through (a report never moves a job backwards).</summary>
-    public static readonly IReadOnlyList<string> Order = [Requested, Checking, CopyingFiles, StagingKit, Resetting, AgentBack, Joining, Completed];
+    public static readonly IReadOnlyList<string> Order =
+        [Requested, Checking, CopyingFiles, PreparingDisk, DownloadingImage, StagingKit, Installing, Resetting, AgentBack, Joining, Completed];
 
     public static bool IsOpen(string? state) => state is not (Completed or Failed or Cancelled);
 
     public static int Rank(string state) => Order.ToList().IndexOf(state);
 }
+
+/// <summary>How a reset job brings Windows back: reset from the PC's own copy (Part 1), or a fresh image from the server.</summary>
+public static class ResetModes
+{
+    public const string Reset = "reset";
+    public const string Image = "image";
+}
+
+/// <summary>"Install fresh Windows and join": like <see cref="ResetStartRequest"/>, plus the Windows 11 hardware confirmation and
+/// "download from HQ now" (skip waiting for the branch distribution point).</summary>
+public sealed record ImageStartRequest(Guid BranchId, string ConfirmName, bool NoDataDriveOk, bool UnsupportedHardwareOk, bool FromHqNow);
 
 public sealed record ResetStartRequest(Guid BranchId, string ConfirmName, bool NoDataDriveOk);
 
@@ -40,7 +58,7 @@ public sealed record ResetKitInstaller(string Role, Guid PackageId, string FileN
 /// <summary>What the agent stages in C:\Recovery\OEM\ServerGuard. <paramref name="JoinToken"/> works only for this job's join.</summary>
 public sealed record ResetKitManifest(
     Guid JobId, string ComputerName, bool KeepName, string ServerUrl, string? Thumbprint, string JoinToken, string EnrollmentKey,
-    string? ZeroTierNetworkId, IReadOnlyList<ResetKitInstaller> Installers);
+    string? ZeroTierNetworkId, IReadOnlyList<ResetKitInstaller> Installers, string Mode = ResetModes.Reset, WindowsImageKit? Image = null);
 
 public sealed record ResetKitSettings(Guid? AnyDeskPackageId, Guid? ZeroTierPackageId);
 
@@ -67,5 +85,5 @@ public static class ResetJoinRules
 {
     /// <summary>The reset commands are queued only by their own SuperAdmin endpoints (confirmation, token, job), never as plain commands.</summary>
     public static bool AllowedOnGenericEndpoint(string type) =>
-        type is not (Agents.AgentCommandTypes.ResetAndJoin or Agents.AgentCommandTypes.RetryJoin);
+        type is not (Agents.AgentCommandTypes.ResetAndJoin or Agents.AgentCommandTypes.RetryJoin or Agents.AgentCommandTypes.ImageAndJoin);
 }
