@@ -40,18 +40,25 @@ public static class DistributionEndpoints
         // ---- agents (1.26+): the distribution point PC, and branch PCs reporting a fallback
         var agent = app.MapGroup("/api/agent/dp").AllowAnonymous();
         agent.MapGet("/", (HttpContext ctx, AgentRegistry reg, DistributionPointService dp) =>
-            SoftwareModule.AgentOf(ctx, reg) is not { } a ? Results.Unauthorized()
-            : dp.SettingsFor(a.Id) is { } s ? Results.Ok(s) : Results.NoContent());
+        {
+            if (SoftwareModule.AgentOf(ctx, reg) is not { } a) return Results.Unauthorized();
+            var (s, error) = Settings(dp, a.Id);
+            return error is not null ? Unavailable(error) : s is not null ? Results.Ok(s) : Results.NoContent();
+        });
         agent.MapGet("/contents", async (HttpContext ctx, AgentRegistry reg, DistributionPointService dp, CancellationToken ct) =>
         {
             if (SoftwareModule.AgentOf(ctx, reg) is not { } a) return Results.Unauthorized();
-            if (dp.SettingsFor(a.Id) is not { } s) return Results.StatusCode(StatusCodes.Status403Forbidden);
+            var (s, error) = Settings(dp, a.Id);
+            if (error is not null) return Unavailable(error);
+            if (s is null) return Results.StatusCode(StatusCodes.Status403Forbidden);
             return Results.Ok(await dp.WantedAsync(s.BranchId, ct));
         });
         agent.MapGet("/content/{sha256}", async (string sha256, HttpContext ctx, AgentRegistry reg, DistributionPointService dp, CancellationToken ct) =>
         {
             if (SoftwareModule.AgentOf(ctx, reg) is not { } a) return Results.Unauthorized();
-            if (dp.SettingsFor(a.Id) is null) return Results.StatusCode(StatusCodes.Status403Forbidden);
+            var (s, error) = Settings(dp, a.Id);
+            if (error is not null) return Unavailable(error);
+            if (s is null) return Results.StatusCode(StatusCodes.Status403Forbidden);
             if (!await dp.MayFetchAsync(a.Id, sha256, ct) || dp.FileOf(sha256) is not { } file) return Results.NotFound();
             return Results.File(file, "application/octet-stream", enableRangeProcessing: true);
         });
@@ -68,5 +75,14 @@ public static class DistributionEndpoints
             return Results.Ok();
         });
         return app;
+    }
+
+    private static IResult Unavailable(string error) => Results.Problem(error, statusCode: StatusCodes.Status503ServiceUnavailable);
+
+    /// <summary>The settings, or the reason they cannot be given now (then the PC keeps its role and asks again).</summary>
+    private static (DpAgentSettings? Settings, string? Error) Settings(DistributionPointService dp, Guid agentId)
+    {
+        try { return (dp.SettingsFor(agentId), null); }
+        catch (InvalidOperationException ex) { return (null, ex.Message); }
     }
 }

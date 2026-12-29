@@ -56,10 +56,15 @@ public sealed class DistributionPointService(
     Func<CancellationToken, Task<DomainInfo>> domainInfo, TimeProvider clock)
 {
     public static readonly TimeSpan WantedCacheFor = TimeSpan.FromHours(1);
+    public static readonly TimeSpan MaxWait = TimeSpan.FromHours(36);
     private readonly string _file = JsonFile.PathOf("distribution", "distribution-points.json");
     private readonly Lock _lock = new();
-    private readonly Dictionary<Guid, (DateTimeOffset At, IReadOnlyList<DpContentItem> Items)> _wanted = [];
+    private readonly Dictionary<Guid, (DateTimeOffset At, string Stamp, IReadOnlyList<DpContentItem> Items)> _wanted = [];
     private readonly Dictionary<string, IReadOnlyList<Guid>> _waiting = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, DateTimeOffset> _waitingSince = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Users each branch PC reported in the last 7 days: the wanted list is made at night, when few are signed in.</summary>
+    private readonly Dictionary<Guid, Dictionary<string, DateTimeOffset>> _recentUsers = [];
+    public static readonly TimeSpan RecentUsersFor = TimeSpan.FromDays(7);
     private readonly List<(Guid BranchId, DateTimeOffset At, DpFallbackReport Report)> _fallbacks = [];
     public static readonly TimeSpan OffAlertAfter = TimeSpan.FromHours(24);
     public const int FailedPassesAlert = 3;
@@ -87,6 +92,9 @@ public sealed class DistributionPointService(
         if (branch.Subnets.Count == 0)
             throw new ArgumentException("Add the branch's own network (for example 192.168.20.0/24) to the branch first.");
         var agent = agents.Get(req.AgentId) ?? throw new ArgumentException("Choose a device with the agent.");
+        foreach (var other in join.Branches().Where(o => o.Id != branchId))
+            if (other.Subnets.FirstOrDefault(o => branch.Subnets.Any(m => Overlap(m, o))) is { } clash)
+                throw new ArgumentException($"This branch's network overlaps {other.Name} ({clash}): give each branch its own LAN subnet first.");
         if (IpIn(agent, branch.Subnets) is null)
             throw new ArgumentException($"{agent.MachineName} is not on this branch's network ({string.Join(", ", branch.Subnets)}).");
         if (!AgentFeatures.AtLeast(agent.Last?.AgentVersion, AgentFeatures.MinDistributionPoint))
@@ -111,12 +119,12 @@ public sealed class DistributionPointService(
         lock (_lock)
         {
             var list = Load();
-            if (list.Any(d => d.AgentId == agent.Id && d.BranchId != branchId))
+            if (list.Any(d => d.AgentId == agent.Id && d.BranchId != branchId && Branch(d.BranchId) is not null))
                 throw new ArgumentException($"{agent.MachineName} is already the distribution point of another branch.");
             var dp = list.FirstOrDefault(d => d.BranchId == branchId);
             if (dp is null || dp.AgentId != agent.Id)
             {
-                list.RemoveAll(d => d.BranchId == branchId);
+                list.RemoveAll(d => d.BranchId == branchId || d.AgentId == agent.Id); // and a record left by a deleted branch
                 dp = new DistributionPoint { BranchId = branchId, AgentId = agent.Id, ProtectedTicketKey = secrets.Protect(DpTickets.NewKey())! };
                 list.Add(dp);
             }
@@ -146,14 +154,23 @@ public sealed class DistributionPointService(
         return Task.CompletedTask;
     }
 
+    private static bool Overlap(string a, string b)
+    {
+        static string Net(string cidr) => cidr.Split('/')[0].Trim();
+        return JoinService.InSubnets(Net(a), [b]) || JoinService.InSubnets(Net(b), [a]);
+    }
+
     private static TimeOnly Time(string? s) =>
         TimeOnly.TryParseExact((s ?? "").Trim(), "HH:mm", CultureInfo.InvariantCulture, DateTimeStyles.None, out var t)
             ? t : throw new ArgumentException("Write the sync window as HH:mm, for example 22:00.");
 
-    /// <summary>What the distribution point PC must do; null when it is none.</summary>
+    /// <summary>What the distribution point PC must do; null when it is none (no record, or its branch was deleted). Throws when the
+    /// record is there but its key cannot be read (e.g. the server moved to a new machine), so the PC does not take it for "removed".</summary>
     public DpAgentSettings? SettingsFor(Guid agentId)
     {
-        if (OfAgent(agentId) is not { } dp || Branch(dp.BranchId) is not { } b || secrets.Unprotect(dp.ProtectedTicketKey) is not { } key) return null;
+        if (OfAgent(agentId) is not { } dp || Branch(dp.BranchId) is not { } b) return null;
+        var key = secrets.Unprotect(dp.ProtectedTicketKey)
+            ?? throw new InvalidOperationException("The distribution point's ticket key cannot be read on this server: set the distribution point again.");
         return new(dp.BranchId, dp.Drive, dp.QuotaGb * (1L << 30), dp.WindowStart, dp.WindowEnd, dp.SpeedMbit, dp.Port, key, b.Subnets);
     }
 
@@ -175,22 +192,44 @@ public sealed class DistributionPointService(
     /// <summary>Everything the branch's PCs install from the Software Center, plus the reset kit's installers; smallest first.</summary>
     public async Task<IReadOnlyList<DpContentItem>> WantedAsync(Guid branchId, CancellationToken ct)
     {
+        var stamp = CatalogStamp();
         lock (_lock)
-            if (_wanted.TryGetValue(branchId, out var c) && clock.GetUtcNow() - c.At < WantedCacheFor) return c.Items;
+            if (_wanted.TryGetValue(branchId, out var c) && c.Stamp == stamp && clock.GetUtcNow() - c.At < WantedCacheFor) return c.Items;
         var b = Branch(branchId);
         List<DpContentItem> items = [];
         if (b is not null)
         {
             var packages = catalog.Packages().Where(p => p.Ready).ToDictionary(p => p.Id);
             foreach (var a in BranchAgents(b))
-                foreach (var p in await catalog.ForComputerAsync(a.MachineName, a.Last?.LoggedOnUsers ?? [], ct))
+                foreach (var p in await catalog.ForComputerAsync(a.MachineName, UsersOf(a), ct))
                     if (p.Action == PackageActions.Install) items.Add(new(p.Sha256, p.Size, DpContentKinds.Package, p.Name));
             foreach (var id in resetKitPackageIds())
                 if (packages.TryGetValue(id, out var p)) items.Add(new(p.Sha256, p.Size, DpContentKinds.Package, p.Name));
         }
         var result = items.DistinctBy(i => i.Sha256, StringComparer.OrdinalIgnoreCase).OrderBy(i => i.Size).ThenBy(i => i.Name, StringComparer.Ordinal).ToList();
-        lock (_lock) _wanted[branchId] = (clock.GetUtcNow(), result);
+        lock (_lock) _wanted[branchId] = (clock.GetUtcNow(), stamp, result);
         return result;
+    }
+
+    /// <summary>Changes when a package or an assignment changes, so a new assignment is on the wanted list at once.</summary>
+    private string CatalogStamp() =>
+        string.Join('|', catalog.Packages().Select(p => $"{p.Id}:{p.Sha256}:{p.Ready}")) + "#" + string.Join('|', catalog.Assignments().Select(a => a.Id))
+        + "#" + string.Join('|', resetKitPackageIds());
+
+    /// <summary>The users the wanted list counts for this PC: signed in now, or reported in the last 7 days.</summary>
+    public IReadOnlyList<string> RecentUsers(Guid agentId) => agents.Get(agentId) is { } a ? UsersOf(a) : [];
+
+    private IReadOnlyList<string> UsersOf(AgentRecord a)
+    {
+        var now = clock.GetUtcNow();
+        HashSet<string> users = new(a.Last?.LoggedOnUsers ?? [], StringComparer.OrdinalIgnoreCase);
+        lock (_lock)
+            if (_recentUsers.TryGetValue(a.Id, out var seen))
+            {
+                foreach (var old in seen.Where(u => now - u.Value > RecentUsersFor).Select(u => u.Key).ToList()) seen.Remove(old);
+                users.UnionWith(seen.Keys);
+            }
+        return [.. users.Order(StringComparer.OrdinalIgnoreCase)];
     }
 
     /// <summary>The DP may fetch this file from HQ only when it is on its wanted list.</summary>
@@ -237,7 +276,8 @@ public sealed class DistributionPointService(
             var server = agents.Get(dp.AgentId);
             var working = server?.LastSeenUtc is { } seen && now - seen <= DpRules.SeenWithin
                 && AgentFeatures.AtLeast(server.Last?.AgentVersion, AgentFeatures.MinDistributionPoint)
-                && dp.FailedPasses == 0 && dp.State is not null && !string.IsNullOrEmpty(dp.Thumbprint);
+                && dp.FailedPasses == 0 && dp.State is not null && dp.StateUtc is { } said && now - said <= DpRules.SeenWithin
+                && !string.IsNullOrEmpty(dp.Thumbprint);
             if (!working || secrets.Unprotect(dp.ProtectedTicketKey) is not { } key) return null;
             var host = IpIn(server, [subnet]) ?? IpIn(server, b.Subnets);
             if (host is null) return null;
@@ -250,11 +290,20 @@ public sealed class DistributionPointService(
         $"https://{c.Host}:{c.Dp.Port}/sg-dp/content/{sha256.ToLowerInvariant()}",
         DpTickets.Issue(c.Key, c.ClientId, sha256, clock.GetUtcNow() + DpRules.TicketLife), c.Dp.Thumbprint!);
 
-    /// <summary>Software Center packages for a branch PC: the DP first when it holds the file; a non-urgent file it lacks waits for
-    /// its next sync (left out, shown as waiting); urgent ones, removals, and everything when the DP is not working, go to HQ.</summary>
-    public IReadOnlyList<AgentPackage> ApplySources(Guid clientAgentId, IReadOnlyList<AgentPackage> packages)
+    /// <summary>Software Center packages for a branch PC: the DP first when it holds the file. A non-urgent file it lacks waits for its
+    /// next sync (left out, shown as waiting) only when the DP will fetch it: on its wanted list, fitting its space, and for at most
+    /// <see cref="MaxWait"/>. Urgent ones, removals, and everything when the DP is not working, go to HQ.</summary>
+    public async Task<IReadOnlyList<AgentPackage>> ApplySourcesAsync(Guid clientAgentId, IReadOnlyList<AgentPackage> packages, CancellationToken ct,
+        IReadOnlyList<string>? users = null)
     {
         var client = agents.Get(clientAgentId);
+        var now = clock.GetUtcNow();
+        if (client is not null && users is { Count: > 0 })
+            lock (_lock)
+            {
+                if (!_recentUsers.TryGetValue(client.Id, out var seen)) _recentUsers[client.Id] = seen = new(StringComparer.OrdinalIgnoreCase);
+                foreach (var u in users) seen[u] = now;
+            }
         var c = WorkingDpFor(client);
         List<Guid> waiting = [];
         List<AgentPackage> result = [];
@@ -262,19 +311,46 @@ public sealed class DistributionPointService(
         else
         {
             var urgent = catalog.Packages().Where(p => p.Urgent).Select(p => p.Id).ToHashSet();
+            var planned = await PlannedAsync(c.Dp, ct);
             foreach (var p in packages)
             {
                 if (p.Action != PackageActions.Install) result.Add(p);
                 else if (c.Held.Contains(p.Sha256)) result.Add(p with { Sources = [SourceOf(c, p.Sha256)] });
-                else if (urgent.Contains(p.Id)) result.Add(p);
+                else if (urgent.Contains(p.Id) || !planned.Contains(p.Sha256) || WaitedTooLong(client!.MachineName, p.Id, now)) result.Add(p);
                 else waiting.Add(p.Id);
             }
         }
         if (client is not null)
             lock (_lock)
+            {
+                var prefix = client.MachineName + "|";
+                foreach (var k in _waitingSince.Keys.Where(k => k.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+                        && !waiting.Contains(Guid.Parse(k[prefix.Length..]))).ToList())
+                    _waitingSince.Remove(k);
                 if (waiting.Count > 0) _waiting[client.MachineName] = waiting;
                 else _waiting.Remove(client.MachineName);
+            }
         return result;
+    }
+
+    /// <summary>The files the DP will fetch next pass: wanted, not held, and fitting its quota and the space it reported.</summary>
+    private async Task<HashSet<string>> PlannedAsync(DistributionPoint dp, CancellationToken ct)
+    {
+        var wanted = await WantedAsync(dp.BranchId, ct);
+        var sizes = wanted.DistinctBy(w => w.Sha256, StringComparer.OrdinalIgnoreCase).ToDictionary(w => w.Sha256, w => w.Size, StringComparer.OrdinalIgnoreCase);
+        var held = (dp.State?.Held ?? []).Distinct(StringComparer.OrdinalIgnoreCase).ToDictionary(h => h, h => sizes.GetValueOrDefault(h), StringComparer.OrdinalIgnoreCase);
+        var plan = DpRules.PlanSync(wanted, held, dp.QuotaGb * (1L << 30), dp.State?.FreeBytes ?? 0, DpRules.FreeFloorBytes);
+        return plan.Download.Select(d => d.Sha256).ToHashSet(StringComparer.OrdinalIgnoreCase);
+    }
+
+    private bool WaitedTooLong(string machine, Guid packageId, DateTimeOffset now)
+    {
+        lock (_lock)
+        {
+            var key = $"{machine}|{packageId}";
+            if (!_waitingSince.TryGetValue(key, out var since)) _waitingSince[key] = since = now;
+            return now - since > MaxWait;
+        }
     }
 
     /// <summary>The reset kit's installers never wait: the DP when it holds the file, else HQ.</summary>

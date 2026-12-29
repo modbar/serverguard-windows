@@ -195,8 +195,9 @@ public static class SoftwareModule
         {
             if (AgentOf(ctx, reg) is not { } a) return Results.Unauthorized();
             var supportsUninstall = PackageRules.VersionAtLeast(a.Last?.AgentVersion, "1.8.0");
-            var list = await c.ForComputerAsync(a.MachineName, (users ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries), ct, supportsUninstall);
-            return Results.Ok(dp.ApplySources(a.Id, list)); // branch distribution point first, or wait for it (agents 1.26+)
+            var signedIn = (users ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            var list = await c.ForComputerAsync(a.MachineName, signedIn, ct, supportsUninstall);
+            return Results.Ok(await dp.ApplySourcesAsync(a.Id, list, ct, signedIn)); // branch distribution point first, or wait for it (agents 1.26+)
         });
         agent.MapGet("/{id:guid}/file", (Guid id, HttpContext ctx, AgentRegistry reg, SoftwareCatalog c) =>
         {

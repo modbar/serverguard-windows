@@ -24,11 +24,20 @@ public sealed class DistributionPointAgentTests : IDisposable
         public List<(string Sha, long Offset)> Calls { get; } = [];
         public string? Corrupt { get; set; }
         public string? Fail { get; set; }
+        /// <summary>Writes half the file, then hangs until cancelled (a big file still coming when the window ends).</summary>
+        public string? Hang { get; set; }
+        public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public async Task DownloadAsync(string sha, string target, long offset, CancellationToken ct)
         {
             Calls.Add((sha, offset));
             if (sha == Fail) throw new HttpRequestException("HQ unreachable");
+            if (sha == Hang)
+            {
+                await using (var part = new FileStream(target, FileMode.Append)) await part.WriteAsync(Files[sha].AsMemory(0, Files[sha].Length / 2), ct);
+                Started.TrySetResult();
+                await Task.Delay(Timeout.Infinite, ct);
+            }
             var bytes = Files[sha];
             if (sha == Corrupt) bytes = [.. bytes.Select(b => (byte)(b ^ 0xFF))];
             await using var f = new FileStream(target, FileMode.Append);
@@ -334,8 +343,13 @@ public sealed class DistributionPointAgentTests : IDisposable
     {
         public List<string> Calls { get; } = [];
         public string? ApplyError { get; set; }
+        public bool CertFails { get; set; }
         public Func<DpAgentSettings?>? ServerSettings { get; private set; }
-        public string EnsureCertificate() { Calls.Add("cert"); return "THUMB"; }
+        public string EnsureCertificate()
+        {
+            Calls.Add("cert");
+            return CertFails ? throw new CryptographicException("Keyset does not exist") : "THUMB";
+        }
         public Task<string?> ApplyAsync(int port, IReadOnlyList<string> subnets, string thumbprint, string folder, CancellationToken ct)
         {
             Calls.Add($"apply {port} {string.Join(',', subnets)} {thumbprint}");
@@ -353,8 +367,11 @@ public sealed class DistributionPointAgentTests : IDisposable
         public long FreeBytes(string folder) => 500 * Gb;
     }
 
+    private TimeOnly _localTime = new(23, 0);
+
     private DistributionPointManager Manager(FakeHost host, string? folder = null) =>
-        new(host, Path.Combine(_root, "state"), _ => folder ?? Path.Combine(_root, "dp"), () => new TimeOnly(23, 0), () => DateTimeOffset.UnixEpoch);
+        new(host, Path.Combine(_root, "state"), _ => folder ?? Path.Combine(_root, "dp"), () => _localTime, () => DateTimeOffset.UnixEpoch,
+            TimeSpan.FromMilliseconds(10));
 
     private DpAgentSettings S(int port = 8531, params string[] subnets) =>
         new(Guid.NewGuid(), "D:", 100 * Gb, new(22, 0), new(6, 0), 0, port, _key, subnets.Length == 0 ? ["192.168.20.0/24"] : subnets);
@@ -412,13 +429,77 @@ public sealed class DistributionPointAgentTests : IDisposable
         await Manager(host, folder).RunOnceAsync(S(), NoContent, new FakeSource(), (_, _) => Task.CompletedTask, default);
         Assert.True(System.IO.Directory.Exists(folder));
         host.Calls.Clear();
-        // a new manager (agent restarted) still knows it was a DP
-        await Manager(host, folder).RunOnceAsync(null, NoContent, new FakeSource(), (_, _) => Task.CompletedTask, default);
+        // a new manager (agent restarted) still knows it was a DP; one "none" from the server may be a hiccup: it waits for a second
+        var m = Manager(host, folder);
+        await m.RunOnceAsync(null, NoContent, new FakeSource(), (_, _) => Task.CompletedTask, default);
+        Assert.Empty(host.Calls);
+        Assert.True(System.IO.Directory.Exists(folder));
+        await m.RunOnceAsync(null, NoContent, new FakeSource(), (_, _) => Task.CompletedTask, default);
         Assert.Equal(["stop", "remove 8531 folder"], host.Calls);
         Assert.False(System.IO.Directory.Exists(folder));
         host.Calls.Clear();
-        await Manager(host, folder).RunOnceAsync(null, NoContent, new FakeSource(), (_, _) => Task.CompletedTask, default);
+        await m.RunOnceAsync(null, NoContent, new FakeSource(), (_, _) => Task.CompletedTask, default);
         Assert.Empty(host.Calls);
+    }
+
+    [Fact]
+    public async Task Manager_NullThenSettings_KeepsRole()
+    {
+        var host = new FakeHost();
+        var m = Manager(host);
+        await m.RunOnceAsync(S(), NoContent, new FakeSource(), (_, _) => Task.CompletedTask, default);
+        await m.RunOnceAsync(null, NoContent, new FakeSource(), (_, _) => Task.CompletedTask, default);
+        await m.RunOnceAsync(S(), NoContent, new FakeSource(), (_, _) => Task.CompletedTask, default);
+        await m.RunOnceAsync(null, NoContent, new FakeSource(), (_, _) => Task.CompletedTask, default);
+        Assert.DoesNotContain(host.Calls, c => c.StartsWith("remove", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Manager_CertFails_ReportsError()
+    {
+        var host = new FakeHost { CertFails = true };
+        DpStateReport? sent = null;
+        await Manager(host).RunOnceAsync(S(), NoContent, new FakeSource(), (r, _) => { sent = r; return Task.CompletedTask; }, default);
+        Assert.Contains("Keyset", sent!.LastError);
+        Assert.NotNull(sent.LastSyncUtc); // counts as a failed pass on the server
+    }
+
+    [Fact]
+    public async Task Manager_WindowEnds_MidFile_StopsAndKeepsPartial()
+    {
+        var host = new FakeHost();
+        var folder = Path.Combine(_root, "dp");
+        var m = Manager(host, folder);
+        var (src, wanted) = Content(1000);
+        src.Hang = wanted[0].Sha256;
+        DpStateReport? sent = null;
+        var run = m.RunOnceAsync(S(), _ => Task.FromResult<IReadOnlyList<DpContentItem>>(wanted), src, (r, _) => { sent = r; return Task.CompletedTask; }, default);
+        await src.Started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        _localTime = new TimeOnly(7, 0); // working hours
+        await run.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Empty(sent!.Held);
+        Assert.Null(sent.LastError);
+        Assert.Equal(500, new FileInfo(new DpStore(folder).PartialPath(wanted[0].Sha256)).Length);
+    }
+
+    [Fact]
+    public async Task Manager_SettingsChange_DuringPass_StopsPass_AndHeartbeats()
+    {
+        var host = new FakeHost();
+        var m = Manager(host);
+        var (src, wanted) = Content(10, 1000);
+        src.Hang = wanted[1].Sha256;
+        List<DpStateReport> sent = [];
+        var settings = S();
+        var run = m.RunOnceAsync(settings, _ => Task.FromResult<IReadOnlyList<DpContentItem>>(wanted), src, (r, _) => { sent.Add(r); return Task.CompletedTask; }, default);
+        await src.Started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        // the 5-minute poll while the pass runs: same settings → a heartbeat with what it holds so far
+        Assert.False(await m.PollDuringPassAsync(settings with { }, (r, _) => { sent.Add(r); return Task.CompletedTask; }, default));
+        Assert.Equal([wanted[0].Sha256], sent[^1].Held);
+        Assert.False(run.IsCompleted);
+        // new settings (e.g. a new ticket key): the pass stops so the next poll applies them
+        Assert.True(await m.PollDuringPassAsync(settings with { TicketKey = DpTickets.NewKey() }, (r, _) => { sent.Add(r); return Task.CompletedTask; }, default));
+        await run.WaitAsync(TimeSpan.FromSeconds(10));
     }
 
     [Fact]

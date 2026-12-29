@@ -147,10 +147,12 @@ public class DistributionPointServiceTests : DistributionPointFixture
     public async Task Set_AgentAlreadyDpElsewhere_Refused()
     {
         var b1 = await Branch("BR1", "192.168.20.0/24");
-        var b2 = await Branch("BR2", "192.168.20.0/24", "192.168.30.0/24");
+        var b2 = await Branch("BR2", "192.168.30.0/24");
         var pc = Pc("BR1-PC-001");
         await Dp.SetAsync(b1.Id, Req(pc.Id), "admin", default);
-        await Assert.ThrowsAsync<ArgumentException>(() => Dp.SetAsync(b2.Id, Req(pc.Id), "admin", default));
+        Report(pc, "192.168.30.11"); // the PC moved to the other branch
+        var ex = await Assert.ThrowsAsync<ArgumentException>(() => Dp.SetAsync(b2.Id, Req(pc.Id), "admin", default));
+        Assert.Contains("another branch", ex.Message);
     }
 
     [Fact]
@@ -231,16 +233,37 @@ public class DistributionPointServiceTests : DistributionPointFixture
     }
 
     [Fact]
-    public async Task Wanted_CachedForAnHour()
+    public async Task Wanted_NewAssignment_AtOnce_NewPc_WithinAnHour()
     {
         var b = await Branch();
         var dp = Pc("BR1-PC-001");
         await Dp.SetAsync(b.Id, Req(dp.Id), "admin", default);
+        await Package("ForNewPc", 10, computers: "BR1-PC-005");
         Assert.Empty(await Dp.WantedAsync(b.Id, default));
-        await Package("New", 10);
-        Assert.Empty(await Dp.WantedAsync(b.Id, default));
+        await Package("New", 20);
+        Assert.Single(await Dp.WantedAsync(b.Id, default)); // a catalog change is seen at once
+        Pc("BR1-PC-005", lanIp: "192.168.20.15");
+        Assert.Single(await Dp.WantedAsync(b.Id, default)); // a new PC only at the next hourly refresh
         Clock.Now = Clock.Now.AddMinutes(61);
-        Assert.Single(await Dp.WantedAsync(b.Id, default));
+        Assert.Equal(2, (await Dp.WantedAsync(b.Id, default)).Count);
+    }
+
+    [Fact]
+    public async Task Wanted_KeepsUsersSeenThisWeek()
+    {
+        var b = await Branch();
+        var dp = Pc("BR1-PC-001");
+        var pc = Pc("BR1-PC-002", lanIp: "192.168.20.12");
+        await Dp.SetAsync(b.Id, Req(dp.Id), "admin", default);
+        await Package("ForUser", 10, computers: "NOBODY");
+        Assert.Empty(await Dp.WantedAsync(b.Id, default));
+        // seen by day through the client's own poll (users=...); signed out at night when the list is made
+        await Dp.ApplySourcesAsync(pc.Id, [], default, ["CONTOSO\\sara"]);
+        Clock.Now = Clock.Now.AddMinutes(61);
+        Assert.Empty(await Dp.WantedAsync(b.Id, default)); // no user assignment yet: still empty, but the users are kept
+        Assert.Contains("CONTOSO\\sara", Dp.RecentUsers(pc.Id));
+        Clock.Now = Clock.Now.AddDays(8);
+        Assert.Empty(Dp.RecentUsers(pc.Id));
     }
 
     [Fact]
@@ -365,5 +388,29 @@ public class DistributionPointServiceTests : DistributionPointFixture
         Assert.False(c[1].Supported);
         Assert.Equal("192.168.20.11", c[0].Ip);
         Assert.Equal(["C:", "D:"], c[0].Disks.Select(d => d.Name));
+    }
+
+    [Fact]
+    public async Task Set_SubnetOverlapsOtherBranch_Refused()
+    {
+        var b = await Branch();
+        await Branch("BR2", "192.168.20.128/25");
+        var pc = Pc("BR1-PC-001");
+        var ex = await Assert.ThrowsAsync<ArgumentException>(() => Dp.SetAsync(b.Id, Req(pc.Id), "admin", default));
+        Assert.Contains("Branch BR2", ex.Message);
+    }
+
+    [Fact]
+    public async Task Settings_KeyUnreadable_Throws_NotNull()
+    {
+        var b = await Branch();
+        var pc = Pc("BR1-PC-001");
+        await Dp.SetAsync(b.Id, Req(pc.Id), "admin", default);
+        var file = Infrastructure.Storage.JsonFile.PathOf("distribution", "distribution-points.json");
+        var list = Infrastructure.Storage.JsonFile.Load<List<DistributionPoint>>(file)!;
+        list[0].ProtectedTicketKey = "not-a-sealed-key";
+        Infrastructure.Storage.JsonFile.Save(file, list);
+        Assert.Throws<InvalidOperationException>(() => Dp.SettingsFor(pc.Id)); // the agent must not take this for "no longer a DP"
+        Assert.Null(Dp.SettingsFor(Guid.NewGuid()));
     }
 }
