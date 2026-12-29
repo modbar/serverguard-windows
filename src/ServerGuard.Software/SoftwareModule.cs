@@ -36,12 +36,22 @@ public static class SoftwareModule
             sp.GetRequiredService<TimeProvider>(),
             async ct => [.. (await sp.GetRequiredService<DomainService>().GetDomainInfoAsync(ct)).DomainControllers.Select(d => d.HostName)]));
         services.AddSingleton<IInstallCodeChat>(sp => sp.GetRequiredService<InstallCodeService>());
-        services.AddSingleton(sp => new Distribution.DistributionPointService(
-            sp.GetRequiredService<ServerGuard.Infrastructure.Join.JoinService>(), sp.GetRequiredService<AgentRegistry>(), sp.GetRequiredService<SoftwareCatalog>(),
-            sp.GetRequiredService<ServerGuard.Infrastructure.Storage.SecretBox>(),
-            () => sp.GetService<ServerGuard.Infrastructure.Join.ResetJoinService>()?.Settings() is { } kit
-                ? new[] { kit.AnyDeskPackageId, kit.ZeroTierPackageId }.OfType<Guid>() : [],
-            ct => sp.GetRequiredService<DomainService>().GetDomainInfoAsync(ct), sp.GetRequiredService<TimeProvider>()));
+        services.AddSingleton(sp =>
+        {
+            var dp = new Distribution.DistributionPointService(
+                sp.GetRequiredService<ServerGuard.Infrastructure.Join.JoinService>(), sp.GetRequiredService<AgentRegistry>(), sp.GetRequiredService<SoftwareCatalog>(),
+                sp.GetRequiredService<ServerGuard.Infrastructure.Storage.SecretBox>(),
+                () => sp.GetService<ServerGuard.Infrastructure.Join.ResetJoinService>()?.Settings() is { } kit
+                    ? new[] { kit.AnyDeskPackageId, kit.ZeroTierPackageId }.OfType<Guid>() : [],
+                ct => sp.GetRequiredService<DomainService>().GetDomainInfoAsync(ct), sp.GetRequiredService<TimeProvider>());
+            // The Windows image for "Install fresh Windows and join" travels through the branch distribution point too.
+            if (sp.GetService<ServerGuard.Infrastructure.Join.WindowsImageService>() is { } images)
+            {
+                dp.ImageContent = images.Content;
+                dp.ImageFile = sha => images.FilePath(sha) is { } f && File.Exists(f) ? f : null;
+            }
+            return dp;
+        });
         return services;
     }
 

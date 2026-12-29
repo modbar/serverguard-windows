@@ -56,6 +56,11 @@ public sealed class DistributionPointService(
     Func<CancellationToken, Task<DomainInfo>> domainInfo, TimeProvider clock)
 {
     public static readonly TimeSpan WantedCacheFor = TimeSpan.FromHours(1);
+
+    /// <summary>The server's Windows image as content (empty when none is ready); set at startup.</summary>
+    public Func<IReadOnlyList<DpContentItem>> ImageContent { get; set; } = () => [];
+    /// <summary>Where HQ keeps an image file by SHA-256, or null; set at startup.</summary>
+    public Func<string, string?> ImageFile { get; set; } = _ => null;
     public static readonly TimeSpan MaxWait = TimeSpan.FromHours(36);
     private readonly string _file = JsonFile.PathOf("distribution", "distribution-points.json");
     private readonly Lock _lock = new();
@@ -206,7 +211,11 @@ public sealed class DistributionPointService(
             foreach (var id in resetKitPackageIds())
                 if (packages.TryGetValue(id, out var p)) items.Add(new(p.Sha256, p.Size, DpContentKinds.Package, p.Name));
         }
-        var result = items.DistinctBy(i => i.Sha256, StringComparer.OrdinalIgnoreCase).OrderBy(i => i.Size).ThenBy(i => i.Name, StringComparer.Ordinal).ToList();
+        // Packages first (smallest first), then the Windows image: packages fill the quota before the ~5 GB image does.
+        var images = b is not null && Get(branchId) is not null ? ImageContent() : [];
+        var result = items.DistinctBy(i => i.Sha256, StringComparer.OrdinalIgnoreCase).OrderBy(i => i.Size).ThenBy(i => i.Name, StringComparer.Ordinal)
+            .Concat(images.OrderBy(i => i.Size).ThenBy(i => i.Name, StringComparer.Ordinal))
+            .DistinctBy(i => i.Sha256, StringComparer.OrdinalIgnoreCase).ToList();
         lock (_lock) _wanted[branchId] = (clock.GetUtcNow(), stamp, result);
         return result;
     }
@@ -214,7 +223,7 @@ public sealed class DistributionPointService(
     /// <summary>Changes when a package or an assignment changes, so a new assignment is on the wanted list at once.</summary>
     private string CatalogStamp() =>
         string.Join('|', catalog.Packages().Select(p => $"{p.Id}:{p.Sha256}:{p.Ready}")) + "#" + string.Join('|', catalog.Assignments().Select(a => a.Id))
-        + "#" + string.Join('|', resetKitPackageIds());
+        + "#" + string.Join('|', resetKitPackageIds()) + "#" + string.Join('|', ImageContent().Select(i => i.Sha256));
 
     /// <summary>The users the wanted list counts for this PC: signed in now, or reported in the last 7 days.</summary>
     public IReadOnlyList<string> RecentUsers(Guid agentId) => agents.Get(agentId) is { } a ? UsersOf(a) : [];
@@ -236,10 +245,10 @@ public sealed class DistributionPointService(
     public async Task<bool> MayFetchAsync(Guid agentId, string sha256, CancellationToken ct) =>
         OfAgent(agentId) is { } dp && (await WantedAsync(dp.BranchId, ct)).Any(i => string.Equals(i.Sha256, sha256, StringComparison.OrdinalIgnoreCase));
 
-    /// <summary>Where HQ keeps the file with this SHA-256 (a Software Center package), or null.</summary>
+    /// <summary>Where HQ keeps the file with this SHA-256 (a Software Center package or a Windows image file), or null.</summary>
     public string? FileOf(string sha256) =>
         catalog.Packages().FirstOrDefault(p => p.Ready && string.Equals(p.Sha256, sha256, StringComparison.OrdinalIgnoreCase)) is { } p
-            && File.Exists(catalog.FilePath(p)) ? catalog.FilePath(p) : null;
+            && File.Exists(catalog.FilePath(p)) ? catalog.FilePath(p) : ImageFile(sha256);
 
     // ---------------- state ----------------
 
@@ -343,14 +352,33 @@ public sealed class DistributionPointService(
         return plan.Download.Select(d => d.Sha256).ToHashSet(StringComparer.OrdinalIgnoreCase);
     }
 
-    private bool WaitedTooLong(string machine, Guid packageId, DateTimeOffset now)
+    private bool WaitedTooLong(string machine, Guid packageId, DateTimeOffset now) => WaitedTooLong($"{machine}|{packageId}", now);
+
+    private bool WaitedTooLong(string key, DateTimeOffset now)
     {
         lock (_lock)
         {
-            var key = $"{machine}|{packageId}";
             if (!_waitingSince.TryGetValue(key, out var since)) _waitingSince[key] = since = now;
             return now - since > MaxWait;
         }
+    }
+
+    /// <summary>The Windows image for an image job: the DP for the files it holds. The job waits (no download yet) while the DP will fetch
+    /// a file it lacks, unless "download from HQ now" was asked, for at most <see cref="MaxWait"/> per job; otherwise HQ.</summary>
+    public async Task<(IReadOnlyList<WindowsImageFile> Files, bool Waiting)> ImageSourcesAsync(Guid clientAgentId, IReadOnlyList<WindowsImageFile> files,
+        bool fromHqNow, Guid jobId, CancellationToken ct)
+    {
+        var client = agents.Get(clientAgentId);
+        if (WorkingDpFor(client) is not { } c) return (files, false);
+        var missing = files.Where(f => !c.Held.Contains(f.Sha256)).ToList();
+        if (missing.Count > 0 && !fromHqNow)
+        {
+            var planned = await PlannedAsync(c.Dp, ct);
+            // A key of its own ("image|..."), so the Software Center pass for this PC does not clear it.
+            if (missing.All(f => planned.Contains(f.Sha256)) && !WaitedTooLong($"image|{client!.MachineName}|{jobId}", clock.GetUtcNow()))
+                return (files, true);
+        }
+        return ([.. files.Select(f => c.Held.Contains(f.Sha256) ? f with { Sources = [SourceOf(c, f.Sha256)] } : f)], false);
     }
 
     /// <summary>The reset kit's installers never wait: the DP when it holds the file, else HQ.</summary>
