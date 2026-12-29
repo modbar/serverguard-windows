@@ -47,7 +47,7 @@ public sealed class ResetJob
 
 public sealed record ResetJobView(Guid Id, Guid AgentId, Guid? NewAgentId, string OldName, string NewName, string Branch, bool KeepName, string State,
     IReadOnlyList<ResetStep> Steps, string RequestedBy, DateTimeOffset RequestedUtc, DateTimeOffset? ResettingUtc, DateTimeOffset? DoneUtc,
-    string Mode = ResetModes.Reset);
+    string Mode = ResetModes.Reset, bool FromHqNow = false);
 
 /// <summary>
 /// "Reset and join" jobs: a SuperAdmin resets Windows on a PC's OS drive; the agent stages a kit that brings the PC back with
@@ -81,7 +81,7 @@ public sealed class ResetJoinService(
     }
 
     private static ResetJobView View(ResetJob j) => new(j.Id, j.AgentId, j.NewAgentId, j.OldName, j.NewName, j.Branch, j.KeepName, j.State, j.Steps, j.RequestedBy,
-        j.RequestedUtc, j.ResettingUtc, j.DoneUtc, j.Mode);
+        j.RequestedUtc, j.ResettingUtc, j.DoneUtc, j.Mode, j.FromHqNow);
 
     // ---------------- settings ----------------
 
@@ -213,6 +213,14 @@ public sealed class ResetJoinService(
         if (network is not null && kit.ZeroTierPackageId is { } z && packages.Find(z, ResetKitRoles.ZeroTier) is { } zt) installers.Add(zt);
         return new ResetKitManifest(job.Id, job.NewName, job.KeepName, serverUrl, thumbprint, secrets.Unprotect(job.ProtectedToken) ?? "",
             agents.EnrollmentKey(), network, installers, job.Mode, job.Mode == ResetModes.Image ? ImageKit(job) : null);
+    }
+
+    /// <summary>An image file for the agent of an open image job (downloaded from HQ); null for anyone or anything else.</summary>
+    public string? ImageFileFor(Guid agentId, Guid jobId, string sha256)
+    {
+        lock (_lock)
+            if (!Load().Any(j => j.Id == jobId && j.AgentId == agentId && j.Mode == ResetModes.Image && ResetJobStates.IsOpen(j.State))) return null;
+        return Images?.FilePath(sha256) is { } f && File.Exists(f) ? f : null;
     }
 
     private WindowsImageKit ImageKit(ResetJob job)

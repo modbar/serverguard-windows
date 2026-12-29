@@ -188,4 +188,28 @@ public sealed class ImageJoinServiceTests : IDisposable
         Assert.Equal(ResetModes.Reset, j.Mode);
         Assert.False(j.FromHqNow);
     }
+
+    [Fact]
+    public async Task ImageFile_OnlyForOpenJobOfThatAgent()
+    {
+        var (pc, job) = await Started();
+        var other = _h.Pc("DESKTOP-ZZ", version: "1.27.0");
+        var sha = _images.Ready()!.Files.Single(f => f.Name == WindowsImageFiles.InstallWim).Sha256;
+        Assert.True(File.Exists(_h.Resets.ImageFileFor(pc.Id, job.Id, sha.ToLowerInvariant())));
+        Assert.Null(_h.Resets.ImageFileFor(other.Id, job.Id, sha));
+        Assert.Null(_h.Resets.ImageFileFor(pc.Id, job.Id, new string('f', 64)));
+        _h.Resets.Cancel(job.Id, "admin");
+        Assert.Null(_h.Resets.ImageFileFor(pc.Id, job.Id, sha));
+    }
+
+    [Fact]
+    public async Task ImageFile_NotForResetModeJobs()
+    {
+        var b = await _h.Branch();
+        _h.Kit();
+        await ImageReady();
+        var pc = _h.Pc();
+        var job = await _h.Resets.StartAsync(pc.Id, new(b.Id, pc.MachineName, false), "admin", default);
+        Assert.Null(_h.Resets.ImageFileFor(pc.Id, job.Id, _images.Ready()!.Files[0].Sha256));
+    }
 }
