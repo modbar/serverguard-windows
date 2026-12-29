@@ -8,7 +8,7 @@ namespace ServerGuard.Agent.ResetJoin;
 /// <summary>What first-boot.ps1 reads (first-boot.json, next to it in the kit folder).</summary>
 public sealed record FirstBootConfig(
     Guid JobId, string ServerUrl, string? ZeroTierNetworkId, string? ZeroTierMsi, string? AnyDeskExe, string AnyDeskArgs,
-    IReadOnlyList<string> AgentArgs, IReadOnlyList<string> JoinArgs);
+    IReadOnlyList<string> AgentArgs, IReadOnlyList<string> JoinArgs, string? LicenceKey = null);
 
 /// <summary>
 /// The files of the reset kit. Windows keeps C:\Recovery\OEM through a reset and runs the scripts named in ResetConfig.xml
@@ -32,20 +32,21 @@ public static class ResetKitFiles
     private static readonly XNamespace U = "urn:schemas-microsoft-com:unattend";
     private static readonly XNamespace Wcm = "http://schemas.microsoft.com/WMIConfig/2002/State";
 
-    private static XElement Component(string name, params object[] content) => new(U + "component",
+    private static XElement Component(string name, params object?[] content) => new(U + "component",
         new XAttribute("name", name), new XAttribute("processorArchitecture", "amd64"), new XAttribute("publicKeyToken", "31bf3856ad364e35"),
         new XAttribute("language", "neutral"), new XAttribute("versionScope", "nonSxS"), new XAttribute(XNamespace.Xmlns + "wcm", Wcm), content);
 
     /// <summary>Skips the Windows setup screens: name, language/region/keyboard and time zone as before the reset, one local
     /// administrator <see cref="SetupAccount"/> (disabled by first-boot.ps1 after the domain join). No auto-logon.</summary>
     public static string UnattendXml(string computerName, string inputLocale, string systemLocale, string uiLanguage, string userLocale, string timeZone,
-        string setupPassword, string administratorsGroup = "Administrators")
+        string setupPassword, string? administratorsGroup = "Administrators", string? productKey = null)
     {
         var encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(setupPassword + "Password")); // unattend's "not plain text" form
         var doc = new XDocument(new XDeclaration("1.0", "utf-8", null),
             new XElement(U + "unattend",
                 new XElement(U + "settings", new XAttribute("pass", "specialize"),
-                    Component("Microsoft-Windows-Shell-Setup", new XElement(U + "ComputerName", computerName))),
+                    Component("Microsoft-Windows-Shell-Setup", new XElement(U + "ComputerName", computerName),
+                        productKey is { Length: > 0 } ? new XElement(U + "ProductKey", productKey) : null)),
                 new XElement(U + "settings", new XAttribute("pass", "oobeSystem"),
                     Component("Microsoft-Windows-International-Core",
                         new XElement(U + "InputLocale", inputLocale), new XElement(U + "SystemLocale", systemLocale),
@@ -58,7 +59,7 @@ public static class ResetKitFiles
                         new XElement(U + "UserAccounts", new XElement(U + "LocalAccounts",
                             new XElement(U + "LocalAccount", new XAttribute(Wcm + "action", "add"),
                                 new XElement(U + "Password", new XElement(U + "Value", encoded), new XElement(U + "PlainText", "false")),
-                                new XElement(U + "Group", administratorsGroup),
+                                administratorsGroup is { Length: > 0 } ? new XElement(U + "Group", administratorsGroup) : null,
                                 new XElement(U + "DisplayName", "ServerGuard setup"),
                                 new XElement(U + "Name", SetupAccount)))),
                         new XElement(U + "TimeZone", timeZone)))));
@@ -71,8 +72,11 @@ public static class ResetKitFiles
         return new string(Enumerable.Range(0, 24).Select(_ => chars[RandomNumberGenerator.GetInt32(chars.Length)]).ToArray());
     }
 
+    /// <summary>Also puts the setup account in Administrators by SID: the unattend's group name may not exist in an image of another
+    /// language (then the unattend has none).</summary>
     public static string SetupCompleteCmd() =>
         "@echo off\r\n" +
+        "powershell.exe -NoProfile -ExecutionPolicy Bypass -Command \"Add-LocalGroupMember -SID S-1-5-32-544 -Member SGSetup -ErrorAction SilentlyContinue\" >> \"%WINDIR%\\Temp\\ServerGuard-first-boot.log\" 2>&1\r\n" +
         "powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"%SystemDrive%\\Recovery\\OEM\\ServerGuard\\first-boot.ps1\" >> \"%WINDIR%\\Temp\\ServerGuard-first-boot.log\" 2>&1\r\n";
 
     public static string FirstBootScript() => Resource("first-boot.ps1");
@@ -96,6 +100,6 @@ public static class ResetKitFiles
         join.AddRange(["--no-agent", "--no-reboot", "--quiet"]);
         var anyArgs = m.Installers.FirstOrDefault(i => i.Role == ResetKitRoles.AnyDesk)?.InstallArgs ?? "";
         return new FirstBootConfig(m.JobId, m.ServerUrl, m.ZeroTierNetworkId, m.ZeroTierNetworkId is null ? null : zeroTierMsi, anyDeskExe,
-            anyArgs.Length > 0 ? anyArgs : "--install \"C:\\Program Files (x86)\\AnyDesk\" --start-with-win --silent", agent, join);
+            anyArgs.Length > 0 ? anyArgs : "--install \"C:\\Program Files (x86)\\AnyDesk\" --start-with-win --silent", agent, join, m.Image?.LicenceKey);
     }
 }

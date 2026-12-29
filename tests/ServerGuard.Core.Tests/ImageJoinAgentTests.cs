@@ -23,7 +23,7 @@ public class ImageJoinAgentTests
     [Fact]
     public void ImageChecks_Mbr4Primaries_Refused()
     {
-        var mbr = Good() with { PartitionStyle = "MBR", Firmware = "BIOS", PartitionGuid = null, PrimaryCount = 4 };
+        var mbr = Good() with { PartitionStyle = "MBR", Firmware = "BIOS", PrimaryCount = 4 };
         Assert.Contains(ImageChecks.Problems(mbr, Need, false, false), p => p.Contains("four primary", StringComparison.OrdinalIgnoreCase));
         Assert.Empty(ImageChecks.Problems(mbr with { PrimaryCount = 3 }, Need, false, false));
         Assert.Empty(ImageChecks.Problems(mbr with { HasExtended = true }, Need, false, false));
@@ -32,7 +32,7 @@ public class ImageJoinAgentTests
     [Fact]
     public void ImageChecks_MbrActiveOs_Refused()
     {
-        var mbr = Good() with { PartitionStyle = "MBR", Firmware = "BIOS", PartitionGuid = null, PrimaryCount = 2, OsIsActiveSystemPartition = true };
+        var mbr = Good() with { PartitionStyle = "MBR", Firmware = "BIOS", PrimaryCount = 2, OsIsActiveSystemPartition = true };
         Assert.Contains(ImageChecks.Problems(mbr, Need, false, false), p => p.Contains("boot files", StringComparison.OrdinalIgnoreCase));
     }
 
@@ -84,5 +84,161 @@ public class ImageJoinAgentTests
         Assert.True(ImageChecks.IsWindows11("10.0.26100"));
         Assert.True(ImageChecks.IsWindows11("10.0.22000"));
         Assert.False(ImageChecks.IsWindows11("10.0.19045"));
+    }
+
+    // ---------------- Task 7: boot entry, WinPE script, kit changes ----------------
+
+    private static readonly System.Xml.Linq.XNamespace U = "urn:schemas-microsoft-com:unattend";
+    private static readonly Guid Job = Guid.Parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+    private static ImageTarget Gpt() => ImageChecks.Target(Good());
+    private static ImageTarget Mbr() => new(1, 2, 105_906_176, 100 * Gb, "1A2B3C4D", "BIOS");
+
+    [Fact]
+    public void Bcd_Uefi_UsesWinloadEfi_AndBootSequence()
+    {
+        Assert.Equal(["/create", "/d", "ServerGuard ramdisk", "/device"], ImageScripts.BcdCreateDevice());
+        Assert.Equal(["/create", "/d", "ServerGuard install", "/application", "osloader"], ImageScripts.BcdCreateLoader());
+        const string dev = "{11111111-1111-1111-1111-111111111111}", ldr = "{22222222-2222-2222-2222-222222222222}";
+        var cmds = ImageScripts.BcdSetUp(dev, ldr, "S:", "UEFI").Select(a => string.Join(' ', a)).ToList();
+        Assert.Contains($"/set {dev} ramdisksdidevice partition=S:", cmds);
+        Assert.Contains($@"/set {dev} ramdisksdipath \boot\boot.sdi", cmds);
+        Assert.Contains($@"/set {ldr} device ramdisk=[S:]\sources\boot.wim,{dev}", cmds);
+        Assert.Contains($@"/set {ldr} osdevice ramdisk=[S:]\sources\boot.wim,{dev}", cmds);
+        Assert.Contains($@"/set {ldr} path \windows\system32\boot\winload.efi", cmds);
+        Assert.Contains($"/set {ldr} winpe yes", cmds);
+        Assert.Equal($"/bootsequence {ldr}", cmds[^1]); // one boot only, last, after everything is set
+        Assert.Equal([["/delete", ldr, "/f"], ["/delete", dev, "/f"]], ImageScripts.BcdRemove(dev, ldr));
+    }
+
+    [Fact]
+    public void Bcd_Bios_UsesWinloadExe()
+    {
+        var cmds = ImageScripts.BcdSetUp("{d}", "{l}", "S:", "BIOS").Select(a => string.Join(' ', a)).ToList();
+        Assert.Contains(@"/set {l} path \windows\system32\boot\winload.exe", cmds);
+        Assert.DoesNotContain(cmds, c => c.Contains("winload.efi"));
+    }
+
+    [Fact]
+    public void ParseCreatedId_ReadsGuid()
+    {
+        Assert.Equal("{0cb3b571-2f2e-4343-a879-d86a476d7215}",
+            ImageScripts.ParseCreatedId("The entry {0cb3b571-2f2e-4343-a879-d86a476d7215} was successfully created."));
+        Assert.Equal("{0cb3b571-2f2e-4343-a879-d86a476d7215}", ImageScripts.ParseCreatedId("تم إنشاء الإدخال {0cb3b571-2f2e-4343-a879-d86a476d7215} بنجاح."));
+        Assert.Null(ImageScripts.ParseCreatedId("The parameter is incorrect."));
+    }
+
+    private static int At(string script, string text)
+    {
+        var i = script.IndexOf(text, StringComparison.OrdinalIgnoreCase);
+        Assert.True(i >= 0, $"'{text}' is not in the script");
+        return i;
+    }
+
+    [Fact]
+    public void InstallScript_FormatsOnlyAfterAllChecks()
+    {
+        var s = ImageScripts.InstallCmd(Gpt(), Job, "ar-SA");
+        var format = At(s, "format fs=ntfs");
+        Assert.True(At(s, "findstr /c:\" 629145600\"") < format);
+        Assert.True(At(s, "findstr /i /c:\"{11111111-2222-3333-4444-555555555555}\"") < format);
+        Assert.True(At(s, "select disk 0") < format);
+        Assert.True(At(s, "select partition 3") < format);
+        Assert.True(format < At(s, @"dism /apply-image /imagefile:%SG%\install.wim /index:1 /applydir:W:\"));
+        Assert.True(At(s, "/apply-image") < At(s, @"bcdboot W:\Windows /l ar-SA /f UEFI"));
+        Assert.True(At(s, "bcdboot") < At(s, @"/add-driver /driver:%SG%\drivers /recurse"));
+        Assert.True(At(s, "/add-driver") < At(s, @"call W:\Recovery\OEM\ServerGuard\after-image.cmd"));
+        Assert.True(At(s, "set TARGETOS=W:\\Windows") < At(s, "after-image.cmd"));
+        Assert.True(At(s, "after-image.cmd") < At(s, "delete partition override"));
+        Assert.True(At(s, "delete partition override") < At(s, "extend"));
+        Assert.Contains("*S-1-5-18:(OI)(CI)F", s); // the kit (token, keys) only for SYSTEM and Administrators
+        Assert.Contains("\r\n", s);
+    }
+
+    [Fact]
+    public void InstallScript_Mismatch_RestartsWithoutFormat()
+    {
+        var s = ImageScripts.InstallCmd(Gpt(), Job, "en-US");
+        var label = At(s, ":mismatch");
+        var tail = s[label..];
+        var end = tail.IndexOf("wpeutil reboot", StringComparison.OrdinalIgnoreCase);
+        Assert.True(end > 0);
+        Assert.DoesNotContain("format", tail[..end], StringComparison.OrdinalIgnoreCase);
+        Assert.True(At(s, "|| goto mismatch") < At(s, "format fs=ntfs"));
+    }
+
+    [Fact]
+    public void InstallScript_RunsFromRam()
+    {
+        var s = ImageScripts.InstallCmd(Gpt(), Job, "en-US");
+        Assert.True(At(s, @"X:\sg-install.cmd") < At(s, "diskpart")); // the SGIMAGE partition it starts from is deleted at the end
+    }
+
+    [Fact]
+    public void InstallScript_Mbr_UsesSignatureAndBios()
+    {
+        var s = ImageScripts.InstallCmd(Mbr(), Job, "en-US");
+        Assert.Contains("findstr /i /c:\"1A2B3C4D\"", s);
+        Assert.Contains("findstr /c:\" 105906176\"", s);
+        Assert.Contains("select disk 1", s);
+        Assert.Contains("/f BIOS", s);
+    }
+
+    [Fact]
+    public void InstallScript_RetryOnlyOnce()
+    {
+        var s = ImageScripts.InstallCmd(Gpt(), Job, "en-US");
+        var failed = s[At(s, ":failed")..];
+        Assert.Contains(@"tried.txt", failed);
+        Assert.Contains("bcdedit /default {current}", failed);
+        Assert.True(failed.IndexOf("if exist", StringComparison.OrdinalIgnoreCase) < failed.IndexOf("wpeutil reboot", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void JobFile_AndMarker()
+    {
+        Assert.Contains(Job.ToString("N"), ImageScripts.MarkerText(Job));
+        var j = System.Text.Json.JsonDocument.Parse(ImageScripts.JobJson(Job, Gpt())).RootElement;
+        Assert.Equal(Job, j.GetProperty("jobId").GetGuid());
+        Assert.Equal(629145600, j.GetProperty("offset").GetInt64());
+    }
+
+    [Fact]
+    public void Unattend_NoGroupElement_AndProductKeyWhenGiven()
+    {
+        var x = System.Xml.Linq.XDocument.Parse(ServerGuard.Agent.ResetJoin.ResetKitFiles.UnattendXml("PC", "0401:00000401", "ar-EG", "en-US", "ar-EG", "UTC", "x",
+            administratorsGroup: null, productKey: "VK7JG-NPHTM-C97JM-9MPGT-3V66T"));
+        Assert.Null(x.Descendants(U + "LocalAccount").Single().Element(U + "Group"));
+        var specialize = x.Descendants(U + "settings").Single(e => (string?)e.Attribute("pass") == "specialize");
+        Assert.Equal("VK7JG-NPHTM-C97JM-9MPGT-3V66T", specialize.Descendants(U + "ProductKey").Single().Value);
+        var plain = ServerGuard.Agent.ResetJoin.ResetKitFiles.UnattendXml("PC", "0409:00000409", "en-US", "en-US", "en-US", "UTC", "x");
+        Assert.DoesNotContain("ProductKey", plain);
+        Assert.Contains("<Group>Administrators</Group>", plain);
+    }
+
+    [Fact]
+    public void Unattend_Group_KeptOnlyWhenImageLanguageIsThePcs()
+    {
+        Assert.Equal("المسؤولون", ImageScripts.AdministratorsGroupFor("ar-SA", "ar-SA", "المسؤولون"));
+        Assert.Null(ImageScripts.AdministratorsGroupFor("en-US", "ar-SA", "المسؤولون"));
+    }
+
+    [Fact]
+    public void SetupComplete_AddsSetupAccountBySid()
+    {
+        var c = ServerGuard.Agent.ResetJoin.ResetKitFiles.SetupCompleteCmd();
+        Assert.True(At(c, "Add-LocalGroupMember -SID S-1-5-32-544 -Member SGSetup") < At(c, "first-boot.ps1"));
+    }
+
+    [Fact]
+    public void FirstBoot_LicenceKey_Passed()
+    {
+        var m = new ResetKitManifest(Job, "BR1-PC-001", false, "https://10.147.17.5:8443", null, "sgjt_x", "K", null, [], ResetModes.Image,
+            new WindowsImageKit([], "Windows 11 Pro", "en-US", "10.0.26100", "VK7JG-NPHTM-C97JM-9MPGT-3V66T", "ABCDE-FGHJK-LMNPQ-RSTVW-XY234", false));
+        Assert.Equal("ABCDE-FGHJK-LMNPQ-RSTVW-XY234", ServerGuard.Agent.ResetJoin.ResetKitFiles.FirstBoot(m, "AnyDesk.exe", null).LicenceKey);
+        Assert.Null(ServerGuard.Agent.ResetJoin.ResetKitFiles.FirstBoot(m with { Image = null }, "AnyDesk.exe", null).LicenceKey);
+        var ps = ServerGuard.Agent.ResetJoin.ResetKitFiles.FirstBootScript();
+        Assert.True(At(ps, "slmgr.vbs") > At(ps, "'domain join'"));
+        Assert.Contains("/ato", ps);
+        Assert.DoesNotContain("Write-Log \"licence $($cfg.LicenceKey", ps);
     }
 }

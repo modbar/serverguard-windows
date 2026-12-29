@@ -92,6 +92,17 @@ if (-not $joined) {
     exit 1
 }
 
+# 6b. Fresh Windows from the server's image: the one licence key (MAK / volume key) for every PC. Never the key in the log.
+if ($cfg.LicenceKey) {
+    $slmgr = Join-Path $env:WINDIR 'System32\slmgr.vbs'
+    $cscript = Join-Path $env:WINDIR 'System32\cscript.exe'
+    $ok = Invoke-Step 'licence' {
+        Invoke-Exe $cscript ('//nologo "' + $slmgr + '" /ipk ' + $cfg.LicenceKey)
+        Invoke-Exe $cscript ('//nologo "' + $slmgr + '" /ato')
+    }
+    if ($ok) { Write-Log 'licence applied' } else { Write-Log 'licence not applied: activate this PC by hand (Settings > Activation)' }
+}
+
 # 7. Clean up: the setup account, the kit (token and keys) and ResetConfig.xml, then restart into the domain.
 try { Disable-LocalUser -Name 'SGSetup' } catch { Write-Log "SGSetup: $($_.Exception.Message)" }
 Remove-Item -LiteralPath (Join-Path $env:SystemDrive 'Recovery\OEM\ResetConfig.xml') -Force -ErrorAction SilentlyContinue

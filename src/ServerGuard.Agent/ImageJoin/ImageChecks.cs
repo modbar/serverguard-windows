@@ -9,18 +9,18 @@ namespace ServerGuard.Agent.ImageJoin;
 /// <param name="Firmware">UEFI or BIOS.</param>
 /// <param name="Offset">C:'s offset on the disk, in bytes (WinPE checks it before formatting).</param>
 /// <param name="Size">C:'s size in bytes.</param>
-/// <param name="PartitionGuid">GPT: C:'s partition GUID; null on MBR.</param>
+/// <param name="DiskId">The disk's ID as diskpart shows it: the GPT disk GUID ("{...}") or the MBR signature (8 hex digits).</param>
 /// <param name="ShrinkableBytes">How far Windows can shrink C: (Get-PartitionSupportedSize).</param>
 /// <param name="FreeBytes">Free space on C:.</param>
 /// <param name="OsEncrypted">BitLocker is on for C:.</param>
 /// <param name="ProductType">1 = workstation, 2 = domain controller, 3 = server.</param>
 /// <param name="DataKeysEscrowed">Every other BitLocker drive has a recovery password (it loses auto-unlock with the old Windows).</param>
 public sealed record DiskFacts(string PartitionStyle, bool Dynamic, int PrimaryCount, bool HasExtended, bool OsIsActiveSystemPartition, string Firmware,
-    int DiskNumber, int PartitionNumber, long Offset, long Size, string? PartitionGuid, long ShrinkableBytes, long FreeBytes, bool OsEncrypted, bool Tpm20,
+    int DiskNumber, int PartitionNumber, long Offset, long Size, string? DiskId, long ShrinkableBytes, long FreeBytes, bool OsEncrypted, bool Tpm20,
     bool SecureBootCapable, string Architecture, int ProductType, bool DataKeysEscrowed);
 
 /// <summary>The partition WinPE formats, and how it must look there: anything else and WinPE leaves it alone.</summary>
-public sealed record ImageTarget(int Disk, int Partition, long Offset, long Size, string? Guid, string Firmware);
+public sealed record ImageTarget(int Disk, int Partition, long Offset, long Size, string? DiskId, string Firmware);
 
 public static class ImageChecks
 {
@@ -50,7 +50,7 @@ public static class ImageChecks
         return p;
     }
 
-    public static ImageTarget Target(DiskFacts f) => new(f.DiskNumber, f.PartitionNumber, f.Offset, f.Size, f.PartitionGuid, f.Firmware);
+    public static ImageTarget Target(DiskFacts f) => new(f.DiskNumber, f.PartitionNumber, f.Offset, f.Size, f.DiskId, f.Firmware);
 
     /// <summary>Windows 11 is build 22000 and later.</summary>
     public static bool IsWindows11(string imageVersion) =>
