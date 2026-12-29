@@ -25,6 +25,7 @@ public static class SoftwareModule
     public static IServiceCollection AddServerGuardSoftware(this IServiceCollection services)
     {
         services.AddSingleton<SoftwareCatalog>();
+        services.AddSingleton<ServerGuard.Infrastructure.Join.IResetKitPackages>(sp => new SoftwareResetKitPackages(sp.GetRequiredService<SoftwareCatalog>()));
         services.AddSingleton<AgentRollout>();
         services.AddSingleton<UserFolders>();
         services.AddSingleton<SoftwareInventory>();

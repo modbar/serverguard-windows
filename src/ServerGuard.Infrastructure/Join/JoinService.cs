@@ -407,6 +407,55 @@ public sealed partial class JoinService(
         return $"{prefix}-{hex[..5]}-{hex[5..10]}-{hex[10..15]}-{hex[15..]}";
     }
 
+    /// <summary>Reset-and-join jobs (set at startup): their one-time tokens are accepted in place of a branch key.</summary>
+    public ResetJoinService? Resets { get; set; }
+
+    private (Branch? Branch, ResetJob? Job) FindByKeyOrToken(string? key)
+    {
+        if (JoinTokens.IsToken(key))
+        {
+            var job = Resets?.JobForToken(key);
+            return job is null ? (null, null) : (LoadBranches().FirstOrDefault(b => b.Id == job.BranchId), job);
+        }
+        return (FindByKey(key), null);
+    }
+
+    /// <summary>The branch's next computer name, reserved now (the counter moves on) for a PC that will join later.</summary>
+    public async Task<string> ReserveNameAsync(Guid branchId, CancellationToken ct)
+    {
+        var existing = (await directory.GetComputersAsync(ct)).Select(c => c.Name).ToList();
+        await _gate.WaitAsync(ct);
+        try
+        {
+            var branches = LoadBranches();
+            var b = branches.FirstOrDefault(x => x.Id == branchId) ?? throw new KeyNotFoundException("Branch not found.");
+            var reserved = Resets?.Jobs().Where(j => ResetJobStates.IsOpen(j.State)).Select(j => j.NewName) ?? [];
+            (var name, var number) = JoinNaming.Next(b.Prefix, b.NextNumber, existing.Concat(reserved));
+            b.NextNumber = number + 1;
+            JsonFile.Save(_branchesFile, branches);
+            return name;
+        }
+        finally { _gate.Release(); }
+    }
+
+    /// <summary>
+    /// The ZeroTier network a reset PC joins again: the one it joined through this server if it is one of the branch's (its
+    /// identity is kept, so it is already approved), else the branch's first network with room. Null when the branch does not
+    /// use ZeroTier and the PC did not have it.
+    /// </summary>
+    public string? ResetZeroTierNetwork(Guid branchId, string computerName, bool hadZeroTier)
+    {
+        var b = LoadBranches().FirstOrDefault(x => x.Id == branchId) ?? throw new KeyNotFoundException("Branch not found.");
+        if (b.EffectiveConnection != BranchConnections.ZeroTier && !hadZeroTier) return null;
+        var all = ZeroTierNetworks();
+        var nets = b.ZeroTierNetworks.Count > 0 ? b.ZeroTierNetworks.Select(id => all.FirstOrDefault(n => n.Id == id)).OfType<ZeroTierNetwork>().ToList() : all.ToList();
+        var history = History();
+        var current = history.LastOrDefault(r => r.Status == JoinStatus.Completed && r.ComputerName.Equals(computerName, StringComparison.OrdinalIgnoreCase)
+            && r.ZeroTierNetworkId is not null)?.ZeroTierNetworkId;
+        if (current is not null && nets.Any(n => n.NetworkId == current)) return current;
+        return nets.FirstOrDefault(n => n.MaxDevices is not { } max || UsedFromHistory(n, history) < max)?.NetworkId;
+    }
+
     private Branch? FindByKey(string? key)
     {
         var k = Encoding.UTF8.GetBytes((key ?? "").Trim().ToUpperInvariant());
@@ -421,7 +470,8 @@ public sealed partial class JoinService(
     /// <param name="serverAddress">The address the PC used to reach this server (also its DNS server when this is a DC).</param>
     public async Task<JoinResponse> RequestAsync(JoinRequest req, string? clientIp, string agentServerUrl, string? serverAddress, string? thumbprint, CancellationToken ct)
     {
-        var branch = FindByKey(req.Key) ?? throw new JoinDeniedException("Invalid join key.");
+        var (branch, job) = FindByKeyOrToken(req.Key);
+        if (branch is null) throw new JoinDeniedException("Invalid join key.");
         if (req.Edition is { } ed && (ed.Contains("Core", StringComparison.OrdinalIgnoreCase) || ed.Contains("Home", StringComparison.OrdinalIgnoreCase)))
             throw new ArgumentException($"Windows {ed} (Home) cannot join a domain. Upgrade to Pro/Enterprise first.");
 
@@ -437,7 +487,13 @@ public sealed partial class JoinService(
             string name;
             var branches = LoadBranches();
             var b = branches.First(x => x.Id == branch.Id);
-            if (previous is not null) name = previous.ComputerName;
+            if (job is not null)
+            {
+                // Reset and join: the name was reserved (or kept) when the reset was asked for; retries of the same job reuse the account.
+                name = job.NewName;
+                previous ??= history.LastOrDefault(r => r.Id == job.JoinRequestId);
+            }
+            else if (previous is not null) name = previous.ComputerName;
             else
             {
                 var existing = (await directory.GetComputersAsync(ct)).Select(c => c.Name);
@@ -446,7 +502,8 @@ public sealed partial class JoinService(
             }
 
             CheckOu(b.OuDn); // a branch saved by an older version may still point into Domain Controllers
-            var blob = await provisioner.ProvisionAsync(info.DnsRoot, name, b.OuDn, reuse: previous is not null, ct);
+            var keep = job?.KeepName == true; // existing computer account: same name, stays in its OU and groups
+            var blob = await provisioner.ProvisionAsync(info.DnsRoot, name, keep ? null : b.OuDn, reuse: keep || previous is not null, ct);
             JsonFile.Save(_branchesFile, branches);
 
             var record = previous ?? new JoinRecord { Id = Guid.NewGuid(), BranchId = b.Id };
@@ -468,6 +525,7 @@ public sealed partial class JoinService(
             if (previous is null) history.Add(record);
             if (history.Count > 2000) history.RemoveRange(0, history.Count - 2000);
             JsonFile.Save(_historyFile, history);
+            if (job is not null) Resets?.OnJoinProvisioned(job.Id, record.Id);
 
             var dns = new List<string>();
             if (serverAddress is not null && IPAddress.TryParse(serverAddress, out var sa) && !IPAddress.IsLoopback(sa)
@@ -488,19 +546,22 @@ public sealed partial class JoinService(
 
     public async Task<JoinRecord> CompleteAsync(JoinCompletion c, CancellationToken ct)
     {
-        var branch = FindByKey(c.Key) ?? throw new JoinDeniedException("Invalid join key.");
+        var (branch, job) = FindByKeyOrToken(c.Key);
+        if (branch is null) throw new JoinDeniedException("Invalid join key.");
         JoinRecord record;
         await _gate.WaitAsync(ct);
         try
         {
             var history = JsonFile.Load<List<JoinRecord>>(_historyFile) ?? [];
             record = history.FirstOrDefault(r => r.Id == c.RequestId && r.BranchId == branch.Id) ?? throw new KeyNotFoundException("Join request not found.");
+            if (job is not null && job.JoinRequestId != record.Id) throw new JoinDeniedException("This join request does not belong to the token's reset.");
             record.Status = c.Success ? JoinStatus.Completed : JoinStatus.Failed;
             record.Message = Clip(c.Message, 1000);
             record.CompletedUtc = clock.GetUtcNow();
             JsonFile.Save(_historyFile, history);
         }
         finally { _gate.Release(); }
+        if (job is not null) Resets?.OnJoinCompleted(job.Id, c.Success, c.Message);
 
         // Label the PC in the ZeroTier controller with its new computer name.
         if (c.Success && record.ZeroTierNodeId is { } node && ZeroTierNetworks().FirstOrDefault(n => n.NetworkId == record.ZeroTierNetworkId) is { } zt

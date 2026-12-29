@@ -306,14 +306,17 @@ public sealed class AgentRegistry(SecretBox secrets, TimeProvider clock, ILogger
     private static CommandView View(CommandLog h, DateTimeOffset now) => new(h.Command.Id, h.Command.Type, h.Command.Argument, h.Command.CreatedBy,
         h.Command.CreatedUtc, h.DeliveredUtc, h.Result?.CompletedUtc, CommandStatus.Of(h, now), h.Result?.Output);
 
-    public AgentCommand Queue(Guid id, string type, string? argument, string actor)
+    /// <param name="fromResetJob">Only ResetJoinService queues reset-and-join / retry-join (MCP, the API's command list and others may not).</param>
+    public AgentCommand Queue(Guid id, string type, string? argument, string actor, bool fromResetJob = false)
     {
         if (!AgentCommandTypes.All.Contains(type)) throw new ArgumentException($"Unknown command '{type}'.");
+        if (!fromResetJob && !ServerGuard.Core.Join.ResetJoinRules.AllowedOnGenericEndpoint(type))
+            throw new ArgumentException("Use Reset and join on the device page.");
         if (type == AgentCommandTypes.CloseProgram && !CloseProgramArgument.TryParse(argument, out _, out _))
             throw new ArgumentException("Choose the program to close.");
         if (!_agents.TryGetValue(id, out var agent)) throw new KeyNotFoundException("Agent not found.");
         if (!AgentFeatures.Supports(agent.Last?.AgentVersion, type))
-            throw new ArgumentException($"Update the agent on this device first (needs {AgentFeatures.MinThreatResponse} or later).");
+            throw new ArgumentException($"Update the agent on this device first (needs {AgentFeatures.MinimumFor(type)} or later).");
         if (type == AgentCommandTypes.Isolate && IsolationAllowList.Decode(argument).Count == 0)
             throw new ArgumentException("No ServerGuard server address to keep reachable.");
         var max = type == AgentCommandTypes.Isolate ? 4000 : 250; // the allow list can be long

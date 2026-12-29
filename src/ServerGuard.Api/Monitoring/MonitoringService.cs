@@ -158,7 +158,9 @@ public sealed class MonitoringService(
             alerts.Raise("ad:locked", Severity.Info, "directory", $"{ad.Locked} locked user account(s)", "Unlock them from Users & Groups.", "ad");
         }
 
-        foreach (var prefix in new[] { "disk:", "cpu:", "offline:", "defender-", "perf-", "backup-", "ad:locked" }.Concat(AgentWatch.Prefixes))
+        if (OperatingSystem.IsWindows()) services.GetService<ServerGuard.Infrastructure.Join.ResetJoinService>()?.Evaluate(active, alerts);
+
+        foreach (var prefix in new[] { "disk:", "cpu:", "offline:", "defender-", "perf-", "backup-", "ad:locked", ServerGuard.Infrastructure.Join.ResetJoinService.AlertPrefix }.Concat(AgentWatch.Prefixes))
             alerts.ResolveOthers(prefix, active);
     }
 

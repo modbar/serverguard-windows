@@ -117,6 +117,27 @@ public sealed partial class BitLockerManager(string? dataDir = null)
     /// What to encrypt next (pure, unit-tested): the system drive first (needs a ready TPM), then fixed data drives
     /// (only once the system drive is protected, so their auto-unlock key is safe). Removable drives are never touched.
     /// </summary>
+    /// <summary>
+    /// Reset and join: encrypted data drives (not the OS drive) whose recovery keys are not all backed up to AD yet, after
+    /// trying to back them up now. Such a drive would stay locked after the reset.
+    /// </summary>
+    public async Task<IReadOnlyList<string>> UnescrowedDataDrivesAsync(string osDrive, CancellationToken ct)
+    {
+        var (ok, output) = await RunAsync(StatusScript, TimeSpan.FromMinutes(2), ct);
+        if (!ok || ParseStatus(output) is not { } st) return [];
+        var state = LoadState();
+        var missing = new List<string>();
+        foreach (var v in st.Volumes.Where(v => !v.Removable && !v.MountPoint.Equals(osDrive.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)
+                     && v.Status is not ("FullyDecrypted" or "")))
+        {
+            foreach (var id in v.RecoveryKeyIds.Where(id => !state.Escrowed.Contains(id, StringComparer.OrdinalIgnoreCase)))
+                if ((await RunAsync(EscrowScript(v.MountPoint, id), TimeSpan.FromMinutes(2), ct)).Ok) { state.Escrowed.Add(id); SaveState(state); }
+            if (v.RecoveryKeyIds.Count == 0 || v.RecoveryKeyIds.Any(id => !state.Escrowed.Contains(id, StringComparer.OrdinalIgnoreCase)))
+                missing.Add(v.MountPoint);
+        }
+        return missing;
+    }
+
     public static (string MountPoint, bool System)? NextAction(AgentBitLockerOrders orders, bool tpmReady, IReadOnlyList<BitLockerVolume> volumes)
     {
         var system = volumes.FirstOrDefault(v => v.Type == "OperatingSystem");

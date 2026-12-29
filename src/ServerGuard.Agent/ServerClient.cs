@@ -118,6 +118,33 @@ public sealed class ServerClient : IDisposable
         await res.Content.CopyToAsync(output, ct);
     }
 
+    /// <summary>Reset and join: what to stage for the job (agent 1.25+).</summary>
+    public async Task<ServerGuard.Core.Join.ResetKitManifest> GetResetKitAsync(Guid agentId, string secret, Guid jobId, CancellationToken ct)
+    {
+        using var msg = AgentRequest(HttpMethod.Get, $"api/agent/reset-kit/{jobId}", agentId, secret);
+        using var res = await _http.SendAsync(msg, ct);
+        res.EnsureSuccessStatusCode();
+        return await res.Content.ReadFromJsonAsync<ServerGuard.Core.Join.ResetKitManifest>(ct) ?? throw new InvalidOperationException("Empty reset kit.");
+    }
+
+    public async Task ReportResetStepAsync(Guid agentId, string secret, ServerGuard.Core.Join.ResetStepReport report, CancellationToken ct)
+    {
+        using var msg = AgentRequest(HttpMethod.Post, "api/agent/reset-step", agentId, secret);
+        msg.Content = JsonContent.Create(report);
+        using var res = await _http.SendAsync(msg, ct);
+        res.EnsureSuccessStatusCode();
+    }
+
+    /// <summary>A public file of this server (ServerGuard.Join.exe, ServerGuard.Agent.exe), over the same validated connection.</summary>
+    public async Task DownloadPublicAsync(string path, string target, CancellationToken ct)
+    {
+        using var dl = new HttpClient(new HttpClientHandler { ServerCertificateCustomValidationCallback = _validate }) { BaseAddress = _http.BaseAddress, Timeout = TimeSpan.FromMinutes(30) };
+        using var res = await dl.GetAsync(path.TrimStart('/'), HttpCompletionOption.ResponseHeadersRead, ct);
+        res.EnsureSuccessStatusCode();
+        await using var output = File.Create(target);
+        await res.Content.CopyToAsync(output, ct);
+    }
+
     public async Task ReportSoftwareAsync(Guid agentId, string secret, IReadOnlyList<ServerGuard.Core.Software.PackageStatusReport> reports, CancellationToken ct)
     {
         using var msg = AgentRequest(HttpMethod.Post, "api/agent/software/status", agentId, secret);

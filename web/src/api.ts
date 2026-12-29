@@ -645,6 +645,14 @@ export interface RolloutStatus {
   adComputers: number; withAgent: number; missing: MissingAgent[]; error?: string
 }
 export type PackageKind = 'msi' | 'exe'
+export type ResetJobState = 'requested' | 'checking' | 'copying-files' | 'staging-kit' | 'resetting' | 'agent-back' | 'joining' | 'completed' | 'failed' | 'cancelled'
+export interface ResetStep { state: ResetJobState; ok: boolean; detail?: string | null; at: string }
+export interface ResetJob {
+  id: string; agentId: string; newAgentId?: string | null; oldName: string; newName: string; branch: string; keepName: boolean; state: ResetJobState
+  steps: ResetStep[]; requestedBy: string; requestedUtc: string; resettingUtc?: string | null; doneUtc?: string | null
+}
+export interface ResetKitSettings { anyDeskPackageId?: string | null; zeroTierPackageId?: string | null }
+
 export interface SoftwarePackage {
   id: string; name: string; version: string; kind: PackageKind; fileName: string; sha256: string; size: number; installArgs: string
   detectName: string; detectMinVersion?: string; uninstallArgs?: string; addedBy: string; addedUtc: string; ready: boolean

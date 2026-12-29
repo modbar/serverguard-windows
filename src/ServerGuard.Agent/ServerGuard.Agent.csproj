@@ -29,4 +29,8 @@
     <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.15" />
   </ItemGroup>
 
+  <ItemGroup>
+    <EmbeddedResource Include="ResetJoin\first-boot.ps1" LogicalName="ServerGuard.Agent.ResetJoin.first-boot.ps1" />
+    <EmbeddedResource Include="ResetJoin\after-image.cmd" LogicalName="ServerGuard.Agent.ResetJoin.after-image.cmd" />
+  </ItemGroup>
 </Project>

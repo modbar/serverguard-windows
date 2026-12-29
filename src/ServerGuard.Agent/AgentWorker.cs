@@ -159,6 +159,11 @@ public sealed class AgentWorker : Microsoft.Extensions.Hosting.BackgroundService
         {
             AgentLog.Write($"Command {cmd.Type} from {cmd.CreatedBy}");
             if (cmd.Type == AgentCommandTypes.Inventory) _forceInventory = true;
+            if (cmd.Type is AgentCommandTypes.ResetAndJoin or AgentCommandTypes.RetryJoin && OperatingSystem.IsWindows())
+            {
+                _ = RunResetJoinAsync(client, config.AgentId, secret, cmd, stoppingToken); // minutes of copying; reports keep going
+                continue;
+            }
             if (cmd.Type == AgentCommandTypes.RepairSystem)
             {
                 _ = RunInBackgroundAsync(client, config.AgentId, secret, cmd, stoppingToken); // takes up to hours: reports keep going
@@ -174,6 +179,41 @@ public sealed class AgentWorker : Microsoft.Extensions.Hosting.BackgroundService
             if (!await client.SendResultsAsync(config.AgentId, secret, [result], stoppingToken)) _pendingResults.Add(result);
         }
         return TimeSpan.FromSeconds(Math.Clamp(response.IntervalSeconds, 15, 3600));
+    }
+
+    private int _resetRunning;
+
+    /// <summary>Reset and join (checks, copy, kit, reset) or its "retry join", beside the report loop; one at a time.</summary>
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private async Task RunResetJoinAsync(ServerClient client, Guid agentId, string secret, AgentCommand cmd, CancellationToken ct)
+    {
+        (bool Ok, string Output) r;
+        if (Interlocked.Exchange(ref _resetRunning, 1) == 1) r = (false, "A reset is already running on this PC.");
+        else
+        {
+            try
+            {
+                if (cmd.Type == AgentCommandTypes.RetryJoin)
+                {
+                    r = await ResetJoin.WindowsResetSystem.RetryJoinAsync(ct);
+                    if (Guid.TryParseExact(cmd.Argument, "N", out var job))
+                        try { await client.ReportResetStepAsync(agentId, secret, new ServerGuard.Core.Join.ResetStepReport(job, ServerGuard.Core.Join.ResetJobStates.Joining, r.Ok, r.Output), ct); }
+                        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or IOException) { }
+                }
+                else
+                    r = await ResetJoin.ResetJoinRunner.RunAsync(cmd.Argument, s => client.ReportResetStepAsync(agentId, secret, s, ct),
+                        job => client.GetResetKitAsync(agentId, secret, job, ct), new ResetJoin.WindowsResetSystem(client, agentId, secret, _bitlocker),
+                        ResetJoin.ResetJoinRunner.BeforeWipe, ct);
+            }
+            catch (OperationCanceledException) { return; }
+            catch (Exception ex) when (ex is not OutOfMemoryException) { r = (false, ex.Message); }
+            finally { Interlocked.Exchange(ref _resetRunning, 0); }
+        }
+        var result = new CommandResult(cmd.Id, r.Ok, r.Output.Length > 2000 ? r.Output[..2000] : r.Output, DateTimeOffset.UtcNow);
+        AgentLog.Write($"Command {cmd.Type} finished: {(r.Ok ? "ok" : "failed")}");
+        try { if (await client.SendResultsAsync(agentId, secret, [result], ct)) return; }
+        catch (Exception ex) when (ex is ObjectDisposedException or HttpRequestException or TaskCanceledException or IOException) { }
+        _late.Enqueue(result);
     }
 
     /// <summary>Runs a long command beside the report loop and sends its result when it ends (or with the next report).</summary>

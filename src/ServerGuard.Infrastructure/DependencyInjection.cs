@@ -64,6 +64,17 @@ public static class DependencyInjection
             services.AddSingleton<Activity.ServerActivityCollectors>();
             services.AddSingleton<Join.IOfflineJoinProvisioner, Join.DjoinProvisioner>();
             services.AddSingleton<Join.JoinService>();
+            // Reset and join: wired into JoinService (its one-time tokens are accepted as join keys); resolve it at startup.
+            services.AddSingleton(sp =>
+            {
+                var join = sp.GetRequiredService<Join.JoinService>();
+                var domain = sp.GetRequiredService<ServerGuard.Core.Directory.DomainService>();
+                var resets = new Join.ResetJoinService(join, sp.GetRequiredService<Agents.AgentRegistry>(), sp.GetRequiredService<Storage.SecretBox>(),
+                    sp.GetRequiredService<Join.IResetKitPackages>(), ct => domain.GetDomainInfoAsync(ct), sp.GetRequiredService<TimeProvider>(),
+                    sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<Join.ResetJoinService>>());
+                join.Resets = resets;
+                return resets;
+            });
             services.AddSingleton<Files.FileServerService>();
             services.AddSingleton<Files.HomeFolderService>();
             services.AddSingleton<ServerGuard.Core.Directory.IHomeFolderProvisioner>(sp =>

@@ -105,6 +105,7 @@ public static class MonitoringEndpoints
         {
             var user = ctx.User.UserName();
             if (req.Type == AgentCommandTypes.Isolate) return Results.BadRequest(new { error = "Use the Isolate device button (POST /isolate)." });
+            if (!Core.Join.ResetJoinRules.AllowedOnGenericEndpoint(req.Type)) return Results.BadRequest(new { error = "Use Reset and join on the device page." });
             try
             {
                 var cmd = reg.Queue(id, req.Type, req.Argument, user);

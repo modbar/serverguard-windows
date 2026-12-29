@@ -129,23 +129,33 @@ public static class AgentCommandTypes
     public const string Isolate = "isolate";
     /// <summary>Put the firewall back as it was before <see cref="Isolate"/>.</summary>
     public const string Unisolate = "unisolate";
+    /// <summary>Reset Windows on the OS drive and come back joined (argument: job id, optionally "|no-data-drive-ok"). Only queued by
+    /// the dedicated SuperAdmin endpoint.</summary>
+    public const string ResetAndJoin = "reset-and-join";
+    /// <summary>Run the domain join again from the staged reset kit (argument: job id).</summary>
+    public const string RetryJoin = "retry-join";
 
     public static readonly IReadOnlyList<string> Repairs = [RepairSystem, RepairWindowsUpdate, CleanDisk, RepairPrinter, RepairNetwork];
 
     public static readonly IReadOnlySet<string> All = new HashSet<string>(
         [Restart, Shutdown, Message, DefenderQuickScan, DefenderFullScan, DefenderUpdate, GpUpdate, Inventory, TimeResync, CloseProgram, .. Repairs,
-         RemoveThreats, Isolate, Unisolate]);
+         RemoveThreats, Isolate, Unisolate, ResetAndJoin, RetryJoin]);
 }
 
 /// <summary>Which agent version can take which command (newer verbs are refused for older agents instead of failing on the PC).</summary>
 public static class AgentFeatures
 {
     public const string MinThreatResponse = "1.21.0";
+    public const string MinResetJoin = "1.25.0";
 
     private static readonly HashSet<string> ThreatResponse = [AgentCommandTypes.RemoveThreats, AgentCommandTypes.Isolate, AgentCommandTypes.Unisolate];
+    private static readonly HashSet<string> ResetJoin = [AgentCommandTypes.ResetAndJoin, AgentCommandTypes.RetryJoin];
+
+    public static string MinimumFor(string commandType) =>
+        ResetJoin.Contains(commandType) ? MinResetJoin : ThreatResponse.Contains(commandType) ? MinThreatResponse : "0.0.0";
 
     public static bool Supports(string? agentVersion, string commandType) =>
-        !ThreatResponse.Contains(commandType) || AtLeast(agentVersion, MinThreatResponse);
+        MinimumFor(commandType) == "0.0.0" || AtLeast(agentVersion, MinimumFor(commandType));
 
     public static bool AtLeast(string? version, string minimum)
     {

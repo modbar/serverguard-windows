@@ -20,6 +20,7 @@ import { can } from '../perm'
 import { ConfirmDialog, CopyField, fmtDate, useNotify } from '../components/common'
 import { RemoteConnect } from './RemoteSupport'
 import { ThreatGuide } from '../components/ThreatGuide'
+import { ResetJoinPanel } from './resetJoin/ResetJoin'
 
 const IN_FLIGHT = new Set(['waiting', 'received'])
 const STATUS_COLOR = { waiting: 'default', received: 'info', done: 'success', failed: 'error', 'no-reply': 'warning' } as const
@@ -143,13 +144,13 @@ export function Agents({ me }: { me: Me }) {
         </TableContainer>
       </Card>
       {perfSettings && <PerformanceSettingsDialog onClose={() => setPerfSettings(false)} />}
-      {open && <AgentDialog id={open} manage={can(me.roles, 'manageDirectory')} activity={can(me.roles, 'viewActivity')} onClose={() => setOpen(null)} />}
+      {open && <AgentDialog id={open} manage={can(me.roles, 'manageDirectory')} domainAdmin={admin} activity={can(me.roles, 'viewActivity')} onClose={() => setOpen(null)} />}
       {enroll && <EnrollDialog onClose={() => setEnroll(false)} />}
     </Stack>
   )
 }
 
-function AgentDialog({ id, manage, activity, onClose }: { id: string; manage: boolean; activity: boolean; onClose: () => void }) {
+function AgentDialog({ id, manage, domainAdmin, activity, onClose }: { id: string; manage: boolean; domainAdmin: boolean; activity: boolean; onClose: () => void }) {
   const navigate = useNavigate()
   const { t, i18n } = useTranslation()
   const qc = useQueryClient()
@@ -243,6 +244,7 @@ function AgentDialog({ id, manage, activity, onClose }: { id: string; manage: bo
                 {s && <ThreatResponse s={s} manage={manage} />}
                 {s && <QuietAlerts s={s} manage={manage} />}
                 {s && <InstallCode s={s} />}
+                {s && <ResetJoinPanel s={s} disks={d.report?.disks ?? []} canReset={domainAdmin} isServer={/server/i.test(s.os ?? '')} />}
                 <PerformancePanel d={d} manage={manage} onClose={setCloseProg} />
               </Stack>
             )}

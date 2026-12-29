@@ -19,6 +19,7 @@ import {
   type ZtAccountView, type ZtDiscoveredNetwork, type ZtMode, type ZtNetworkStatus, type ZtNetworkView,
 } from '../api'
 import { ConfirmDialog, CopyField, OuSelect, QueryError, fmtDate, useNotify } from '../components/common'
+import { ResetKitTab } from './resetJoin/ResetJoin'
 
 export function JoinDevices() {
   const { t } = useTranslation()
@@ -31,10 +32,12 @@ export function JoinDevices() {
         <Tab label={t('join.tab.branches')} />
         <Tab label="ZeroTier" />
         <Tab label={t('join.tab.history')} />
+        <Tab label={t('resetJoin.kit.title')} />
       </Tabs>
       {tab === 0 && <Branches />}
       {tab === 1 && <ZeroTier />}
       {tab === 2 && <History />}
+      {tab === 3 && <ResetKitTab />}
     </Stack>
   )
 }

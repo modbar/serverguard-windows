@@ -179,6 +179,9 @@ if (OperatingSystem.IsWindows())
     api.MapJoinAdminEndpoints();
     api.MapRansomRecoveryEndpoints();
     app.MapJoinToolEndpoints();
+    api.MapResetJoinEndpoints();
+    app.MapResetJoinAgentEndpoints();
+    app.Services.GetRequiredService<ServerGuard.Infrastructure.Join.ResetJoinService>(); // wires its tokens into JoinService
 }
 ServerGuard.Insights.InsightsModule.MapServerGuardInsights(app);
 ServerGuard.Mcp.McpModule.MapServerGuardMcp(app);
