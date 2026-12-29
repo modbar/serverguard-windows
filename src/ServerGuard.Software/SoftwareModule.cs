@@ -34,6 +34,12 @@ public static class SoftwareModule
             sp.GetRequiredService<TimeProvider>(),
             async ct => [.. (await sp.GetRequiredService<DomainService>().GetDomainInfoAsync(ct)).DomainControllers.Select(d => d.HostName)]));
         services.AddSingleton<IInstallCodeChat>(sp => sp.GetRequiredService<InstallCodeService>());
+        services.AddSingleton(sp => new Distribution.DistributionPointService(
+            sp.GetRequiredService<ServerGuard.Infrastructure.Join.JoinService>(), sp.GetRequiredService<AgentRegistry>(), sp.GetRequiredService<SoftwareCatalog>(),
+            sp.GetRequiredService<ServerGuard.Infrastructure.Storage.SecretBox>(),
+            () => sp.GetService<ServerGuard.Infrastructure.Join.ResetJoinService>()?.Settings() is { } kit
+                ? new[] { kit.AnyDeskPackageId, kit.ZeroTierPackageId }.OfType<Guid>() : [],
+            ct => sp.GetRequiredService<DomainService>().GetDomainInfoAsync(ct), sp.GetRequiredService<TimeProvider>()));
         return services;
     }
 
