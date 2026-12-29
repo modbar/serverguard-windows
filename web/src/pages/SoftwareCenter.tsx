@@ -10,7 +10,7 @@ import DeleteIcon from '@mui/icons-material/DeleteOutline'
 import AddIcon from '@mui/icons-material/Add'
 import UploadIcon from '@mui/icons-material/UploadFile'
 import {
-  ApiError, api, formatBytes, ouPath, type AdComputer, type AdGroup, type AssignmentTarget, type DeviceSoftwareStatus, type InventoryRow, type LicenceRow, type PackageAction, type PackageKind,
+  api, uploadFile, formatBytes, ouPath, type AdComputer, type AdGroup, type AssignmentTarget, type DeviceSoftwareStatus, type InventoryRow, type LicenceRow, type PackageAction, type PackageKind,
   type PackageSummary, type RolloutStatus, type SoftwarePackage, type UserFoldersResult,
 } from '../api'
 import { ConfirmDialog, CopyField, OuSelect, QueryError, fmtDate, useNotify } from '../components/common'
@@ -220,7 +220,7 @@ function AddPackage({ onClose }: { onClose: () => void }) {
       })
       if (source === 'upload' && file) {
         setProgress(0)
-        await upload(`/api/software/packages/${p.id}/file?fileName=${encodeURIComponent(file.name)}`, file, setProgress)
+        await uploadFile(`/api/software/packages/${p.id}/file?fileName=${encodeURIComponent(file.name)}`, file, setProgress)
       }
       notify(t('sc.pkg.added'))
       onClose()
@@ -283,25 +283,6 @@ function AddPackage({ onClose }: { onClose: () => void }) {
       </DialogActions>
     </Dialog>
   )
-}
-
-/** Raw-body PUT with progress (fetch has no upload progress). */
-function upload(url: string, file: File, onProgress: (pct: number) => void) {
-  return new Promise<void>((resolve, reject) => {
-    const xhr = new XMLHttpRequest()
-    xhr.open('PUT', url)
-    xhr.withCredentials = true
-    xhr.setRequestHeader('Content-Type', 'application/octet-stream')
-    xhr.upload.onprogress = e => e.lengthComputable && onProgress((100 * e.loaded) / e.total)
-    xhr.onload = () => {
-      if (xhr.status >= 200 && xhr.status < 300) return resolve()
-      let msg = xhr.statusText
-      try { msg = JSON.parse(xhr.responseText).error ?? msg } catch { /* not json */ }
-      reject(new ApiError(xhr.status, msg))
-    }
-    xhr.onerror = () => reject(new ApiError(0, 'Upload failed'))
-    xhr.send(file)
-  })
 }
 
 function AssignDialog({ pkg, onClose }: { pkg: SoftwarePackage; onClose: () => void }) {

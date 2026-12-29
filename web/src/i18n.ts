@@ -358,6 +358,7 @@ const en = {
     by: '{{user}} · {{date}}', to: '{{old}} → {{name}}',
     state: {
       requested: 'Waiting for the agent', checking: 'Checking the PC', 'copying-files': 'Copying users\' files', 'staging-kit': 'Preparing the come-back kit',
+      'preparing-disk': 'Making room on the disk', 'downloading-image': 'Downloading Windows', installing: 'Installing Windows',
       resetting: 'Windows is resetting', 'agent-back': 'Back: agent running', joining: 'Joining the domain', completed: 'Done', failed: 'Failed', cancelled: 'Cancelled',
     },
     kit: {
@@ -365,6 +366,28 @@ const en = {
       anydesk: 'AnyDesk package', zerotier: 'ZeroTier One package', none: '(none)', save: 'Save', saved: 'Reset kit saved.',
       license: 'AnyDesk needs a licence for company use. No unattended password is set: someone at the PC accepts each connection.',
       jobs: 'Recent resets', empty: 'No resets yet.', pc: 'PC', state: 'State', when: 'Started', who: 'By',
+    },
+  },
+  image: {
+    button: 'Install fresh Windows and join', hint: 'For PCs Reset cannot fix (Home, a broken Windows): a new Windows from the server on C:, then back joined.',
+    noImage: 'Upload a Windows ISO first (Join devices > Reset kit).', started: 'Install requested: follow it on this page.',
+    tryInstead: 'The reset was refused. "Install fresh Windows and join" puts a new Windows from the server on this PC instead.',
+    status: 'Fresh Windows and join', chip: 'Fresh Windows',
+    title: 'Windows image', intro: 'One Windows for every fresh install: upload a Microsoft Windows ISO (x64) and choose its edition. The ISO is deleted once the edition is taken out of it.',
+    upload: 'Upload ISO', replace: 'Replace with a new ISO', uploadHint: 'About 5-7 GB. The current image stays in use until the new one is ready.',
+    uploaded: 'ISO uploaded: choose the edition.', edition: 'Edition', extract: 'Use this edition', extracting: 'Taking the edition out of the ISO… this takes several minutes.',
+    language: 'Language', by: 'By {{user}} · {{date}}', deleted: 'Windows image deleted.',
+    delete: 'Delete the Windows image', deleteConfirm: 'Delete the Windows image from the server? PCs cannot get a fresh Windows until a new ISO is uploaded.',
+    key: 'Licence key', keySet: 'A key is set: every PC is activated with it after the join.', noKey: 'No licence key: Windows stays unactivated until someone activates it.',
+    keyLabel: 'MAK or volume licence key', saveKey: 'Save key', clearKey: 'Remove key', keySaved: 'Licence key saved.',
+    keyHint: 'One key for every PC. It is stored encrypted and never shown again. Retail keys do not work on many PCs.',
+    state: { none: 'No image', uploaded: 'Choose an edition', extracting: 'Preparing', ready: 'Ready', failed: 'Failed' },
+    dialog: {
+      title: 'Install a fresh Windows on {{machine}} and join it to the domain',
+      step3: 'C: is formatted and this Windows is installed on it:', step4: 'Other drives are not touched. The PC restarts on its own during the install.',
+      language: 'The new Windows is in the image\'s language ({{language}}); the region and keyboard stay as on this PC.',
+      hardware: 'Install even if this PC lacks TPM 2.0 or Secure Boot (Windows 11 may then not get updates).',
+      hqNow: 'Download from HQ now (do not wait for the branch distribution point tonight).', start: 'Install now',
     },
   },
   agents: {
@@ -2017,6 +2040,7 @@ const ar: typeof en = {
     by: '{{user}} · {{date}}', to: '{{old}} ← {{name}}',
     state: {
       requested: 'مستني الـ agent', checking: 'بيفحص الجهاز', 'copying-files': 'بينسخ ملفات المستخدمين', 'staging-kit': 'بيجهّز عُدّة الرجوع',
+      'preparing-disk': 'بيفضّي مكان على الهارد', 'downloading-image': 'بينزّل الويندوز', installing: 'بيسطّب الويندوز',
       resetting: 'الويندوز بيتعمله Reset', 'agent-back': 'رجع: الـ agent شغال', joining: 'بينضم للدومين', completed: 'خلص', failed: 'فشل', cancelled: 'اتلغى',
     },
     kit: {
@@ -2024,6 +2048,28 @@ const ar: typeof en = {
       anydesk: 'باكدج AnyDesk', zerotier: 'باكدج ZeroTier One', none: '(مفيش)', save: 'حفظ', saved: 'اتحفظت عُدّة الـ Reset.',
       license: 'AnyDesk محتاج رخصة للاستخدام في الشركات. مفيش باسورد للدخول من غير حد: لازم حد قدام الجهاز يقبل كل اتصال.',
       jobs: 'آخر عمليات Reset', empty: 'مفيش عمليات Reset لسه.', pc: 'الجهاز', state: 'الحالة', when: 'بدأ', who: 'بواسطة',
+    },
+  },
+  image: {
+    button: 'تسطيب ويندوز جديد وانضمام', hint: 'للأجهزة اللي الـ Reset مش بيصلّحها (Home، أو ويندوز بايظ): ويندوز جديد من السيرفر على C:، وبعدين يرجع منضم.',
+    noImage: 'ارفع ISO ويندوز الأول (ضم الأجهزة > عُدّة الـ Reset).', started: 'اتطلب التسطيب: تابعه من الصفحة دي.',
+    tryInstead: 'الـ Reset اترفض. "تسطيب ويندوز جديد وانضمام" بيحط ويندوز جديد من السيرفر على الجهاز ده بداله.',
+    status: 'ويندوز جديد وانضمام', chip: 'ويندوز جديد',
+    title: 'نسخة الويندوز', intro: 'ويندوز واحد لكل تسطيب جديد: ارفع ISO ويندوز من مايكروسوفت (x64) واختار الإصدار. الـ ISO بيتمسح بعد ما الإصدار يتاخد منه.',
+    upload: 'ارفع ISO', replace: 'استبدلها بـ ISO جديد', uploadHint: 'حوالي 5-7 GB. النسخة الحالية بتفضل شغالة لحد ما الجديدة تجهز.',
+    uploaded: 'اترفع الـ ISO: اختار الإصدار.', edition: 'الإصدار', extract: 'استخدم الإصدار ده', extracting: 'بياخد الإصدار من الـ ISO… ده بياخد كام دقيقة.',
+    language: 'اللغة', by: 'بواسطة {{user}} · {{date}}', deleted: 'اتمسحت نسخة الويندوز.',
+    delete: 'امسح نسخة الويندوز', deleteConfirm: 'تمسح نسخة الويندوز من السيرفر؟ الأجهزة مش هتقدر تاخد ويندوز جديد لحد ما يترفع ISO جديد.',
+    key: 'مفتاح الترخيص', keySet: 'فيه مفتاح: كل جهاز بيتفعّل بيه بعد الانضمام.', noKey: 'مفيش مفتاح ترخيص: الويندوز هيفضل مش متفعّل لحد ما حد يفعّله.',
+    keyLabel: 'مفتاح MAK أو مفتاح ترخيص كمية', saveKey: 'احفظ المفتاح', clearKey: 'شيل المفتاح', keySaved: 'اتحفظ مفتاح الترخيص.',
+    keyHint: 'مفتاح واحد لكل الأجهزة. بيتخزن متشفّر ومش بيظهر تاني. مفاتيح الـ Retail مش بتنفع على أجهزة كتير.',
+    state: { none: 'مفيش نسخة', uploaded: 'اختار الإصدار', extracting: 'بيتجهّز', ready: 'جاهزة', failed: 'فشل' },
+    dialog: {
+      title: 'تسطيب ويندوز جديد على {{machine}} وانضمامه للدومين',
+      step3: 'C: بيتعمله Format والويندوز ده بيتسطب عليه:', step4: 'الدرايفات التانية مش هتتلمس. الجهاز بيعمل Restart لوحده أثناء التسطيب.',
+      language: 'الويندوز الجديد بلغة النسخة ({{language}})؛ المنطقة والكيبورد بيفضلوا زي الجهاز ده.',
+      hardware: 'سطّب حتى لو الجهاز مفيهوش TPM 2.0 أو Secure Boot (ساعتها ويندوز 11 ممكن ما ياخدش تحديثات).',
+      hqNow: 'نزّل من الإدارة دلوقتي (من غير ما تستنى نقطة توزيع الفرع بالليل).', start: 'سطّب دلوقتي',
     },
   },
   agents: {

@@ -6,34 +6,18 @@ import {
   Table, TableBody, TableCell, TableHead, TableRow, TextField, Typography,
 } from '@mui/material'
 import RestartAltIcon from '@mui/icons-material/RestartAlt'
-import { api, type AgentSummary, type Branch, type PackageSummary, type ResetJob, type ResetJobState, type ResetKitSettings } from '../../api'
+import InstallDesktopIcon from '@mui/icons-material/InstallDesktop'
+import { api, type AgentSummary, type Branch, type PackageSummary, type ResetJob, type ResetJobState, type ResetKitSettings, type WindowsImageView } from '../../api'
 import { QueryError, fmtDate, useNotify } from '../../components/common'
+import { atLeast, dataDrive, inSubnet } from './helpers'
+import { ImageJoinDialog } from './ImageJoinDialog'
+import { WindowsImageCard } from './WindowsImage'
 
 const MIN_AGENT = '1.25.0'
-const OPEN: ReadonlySet<ResetJobState> = new Set(['requested', 'checking', 'copying-files', 'staging-kit', 'resetting', 'agent-back', 'joining'])
-const BEFORE_RESET: ReadonlySet<ResetJobState> = new Set(['requested', 'checking', 'copying-files', 'staging-kit'])
-
-function atLeast(version: string | undefined, min: string) {
-  if (!version) return false
-  const a = version.split(/[-+]/)[0].split('.').map(Number), b = min.split('.').map(Number)
-  for (let i = 0; i < 3; i++) if ((a[i] ?? 0) !== b[i]) return (a[i] ?? 0) > b[i]
-  return true
-}
-
-function inSubnet(ip: string | undefined, cidr: string) {
-  if (!ip) return false
-  const [net, bitsText] = cidr.split('/')
-  const bits = Number(bitsText)
-  const n = (s: string) => s.split('.').reduce((acc, x) => (acc << 8) + Number(x), 0) >>> 0
-  const mask = bits === 0 ? 0 : (~0 << (32 - bits)) >>> 0
-  return ((n(ip) & mask) >>> 0) === ((n(net) & mask) >>> 0)
-}
-
-/** The drive the agent will copy the users' folders to (it checks again): D: first, else another drive than C:. */
-function dataDrive(disks: { name: string }[]) {
-  const letters = disks.map(d => d.name.replace(/\\$/, '').toUpperCase()).filter(l => /^[A-Z]:$/.test(l) && l !== 'C:')
-  return letters.includes('D:') ? 'D:' : letters[0] ?? null
-}
+const MIN_IMAGE_AGENT = '1.27.0'
+const OPEN: ReadonlySet<ResetJobState> = new Set(['requested', 'checking', 'copying-files', 'preparing-disk', 'downloading-image', 'staging-kit', 'installing',
+  'resetting', 'agent-back', 'joining'])
+const BEFORE_RESET: ReadonlySet<ResetJobState> = new Set(['requested', 'checking', 'copying-files', 'preparing-disk', 'downloading-image', 'staging-kit'])
 
 function stateColor(s: ResetJobState) {
   return s === 'completed' ? 'success' : s === 'failed' ? 'error' : s === 'cancelled' ? 'default' : 'warning'
@@ -49,6 +33,8 @@ export function ResetJoinPanel({ s, disks, canReset, isServer }: { s: AgentSumma
     refetchInterval: q => (q.state.data?.some(j => OPEN.has(j.state)) ? 10_000 : 60_000),
   })
   const [open, setOpen] = useState(false)
+  const [imageOpen, setImageOpen] = useState(false)
+  const image = useQuery({ queryKey: ['windows-image'], queryFn: () => api.get<WindowsImageView>('/api/join/reset-kit/image'), enabled: canReset && !isServer })
   const job = jobs.data?.[0]
   const showJob = job && (OPEN.has(job.state) || (job.doneUtc && Date.now() - new Date(job.doneUtc).getTime() < 7 * 86_400_000))
   const refresh = () => void qc.invalidateQueries({ queryKey: ['reset-jobs', s.id] })
@@ -59,6 +45,10 @@ export function ResetJoinPanel({ s, disks, canReset, isServer }: { s: AgentSumma
   })
   if (isServer) return null
   const capable = atLeast(s.agentVersion, MIN_AGENT)
+  const imageCapable = atLeast(s.agentVersion, MIN_IMAGE_AGENT)
+  const imageReady = !!image.data?.edition && (image.data.files ?? []).length > 0
+  // A reset refused at the check (Home edition, Windows RE off or broken): a fresh Windows from the server is the way out.
+  const resetRefused = job?.state === 'failed' && (job.mode ?? 'reset') === 'reset' && job.steps.some(st => st.state === 'checking' && !st.ok)
 
   return (
     <Stack spacing={1}>
@@ -66,7 +56,7 @@ export function ResetJoinPanel({ s, disks, canReset, isServer }: { s: AgentSumma
         <Card variant="outlined">
           <CardContent>
             <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 1, flexWrap: 'wrap' }}>
-              <Typography fontWeight={600}>{t('resetJoin.status')}</Typography>
+              <Typography fontWeight={600}>{job.mode === 'image' ? t('image.status') : t('resetJoin.status')}</Typography>
               <Chip size="small" color={stateColor(job.state)} label={t(`resetJoin.state.${job.state}`)} />
               <Typography variant="caption" color="text.secondary" dir="ltr" sx={{ unicodeBidi: 'isolate' }}>
                 {t('resetJoin.to', { old: job.oldName, name: job.newName })}
@@ -93,6 +83,19 @@ export function ResetJoinPanel({ s, disks, canReset, isServer }: { s: AgentSumma
           <Typography variant="caption" color="text.secondary">{capable ? t('resetJoin.hint') : t('resetJoin.needAgent', { v: MIN_AGENT })}</Typography>
         </Box>
       )}
+      {canReset && !(job && OPEN.has(job.state)) && (
+        <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', alignItems: 'center' }}>
+          <Button size="small" variant="outlined" color="error" startIcon={<InstallDesktopIcon />} disabled={!imageCapable || !imageReady} onClick={() => setImageOpen(true)}>
+            {t('image.button')}
+          </Button>
+          <Typography variant="caption" color="text.secondary">
+            {!imageCapable ? t('resetJoin.needAgent', { v: MIN_IMAGE_AGENT }) : !imageReady ? t('image.noImage') : t('image.hint')}
+          </Typography>
+        </Box>
+      )}
+      {canReset && resetRefused && imageReady && <Alert severity="info">{t('image.tryInstead')}</Alert>}
+      {imageOpen && image.data && <ImageJoinDialog s={s} disks={disks} image={image.data} onClose={() => setImageOpen(false)}
+        onStarted={() => { setImageOpen(false); refresh(); notify(t('image.started')) }} />}
       {open && <ResetDialog s={s} disks={disks} onClose={() => setOpen(false)} onStarted={() => { setOpen(false); refresh(); notify(t('resetJoin.started')) }} />}
     </Stack>
   )
@@ -172,6 +175,7 @@ export function ResetKitTab() {
 
   return (
     <Stack spacing={2}>
+      <WindowsImageCard />
       <Card variant="outlined">
         <CardContent>
           <Typography fontWeight={600} gutterBottom>{t('resetJoin.kit.title')}</Typography>
@@ -200,7 +204,10 @@ export function ResetKitTab() {
                 {(jobs.data ?? []).map(j => (
                   <TableRow key={j.id}>
                     <TableCell dir="ltr" sx={{ textAlign: 'start' }}>{t('resetJoin.to', { old: j.oldName, name: j.newName })}</TableCell>
-                    <TableCell><Chip size="small" color={stateColor(j.state)} label={t(`resetJoin.state.${j.state}`)} /></TableCell>
+                    <TableCell>
+                      <Chip size="small" color={stateColor(j.state)} label={t(`resetJoin.state.${j.state}`)} />
+                      {j.mode === 'image' && <Chip size="small" variant="outlined" label={t('image.chip')} sx={{ ml: 0.5 }} />}
+                    </TableCell>
                     <TableCell>{fmtDate(j.requestedUtc, i18n.language)}</TableCell>
                     <TableCell dir="ltr" sx={{ textAlign: 'start' }}>{j.requestedBy}</TableCell>
                   </TableRow>

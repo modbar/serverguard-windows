@@ -645,12 +645,25 @@ export interface RolloutStatus {
   adComputers: number; withAgent: number; missing: MissingAgent[]; error?: string
 }
 export type PackageKind = 'msi' | 'exe'
-export type ResetJobState = 'requested' | 'checking' | 'copying-files' | 'staging-kit' | 'resetting' | 'agent-back' | 'joining' | 'completed' | 'failed' | 'cancelled'
+export type ResetJobState = 'requested' | 'checking' | 'copying-files' | 'preparing-disk' | 'downloading-image' | 'staging-kit' | 'installing' | 'resetting'
+  | 'agent-back' | 'joining' | 'completed' | 'failed' | 'cancelled'
+export type ResetMode = 'reset' | 'image'
 export interface ResetStep { state: ResetJobState; ok: boolean; detail?: string | null; at: string }
 export interface ResetJob {
   id: string; agentId: string; newAgentId?: string | null; oldName: string; newName: string; branch: string; keepName: boolean; state: ResetJobState
   steps: ResetStep[]; requestedBy: string; requestedUtc: string; resettingUtc?: string | null; doneUtc?: string | null
+  /** 'image' = "Install fresh Windows and join" (agent 1.27+); missing on older servers = reset. */
+  mode?: ResetMode; fromHqNow?: boolean
 }
+export type WindowsImageState = 'none' | 'uploaded' | 'extracting' | 'ready' | 'failed'
+export interface ImageEdition { index: number; name: string; version: string; language: string; architecture: string }
+export interface WindowsImageFile { name: string; sha256: string; size: number }
+/** The server's one Windows image for fresh installs (the licence key itself is never sent). */
+export interface WindowsImageView {
+  state: WindowsImageState; isoName?: string | null; editions: ImageEdition[]; index?: number | null; edition?: string | null; version?: string | null
+  language?: string | null; files: WindowsImageFile[]; error?: string | null; hasKey: boolean; updatedUtc?: string | null; updatedBy?: string | null
+}
+export interface ImageStartRequest { branchId: string; confirmName: string; noDataDriveOk: boolean; unsupportedHardwareOk: boolean; fromHqNow: boolean }
 export type DpState = 'synced' | 'syncing' | 'off' | 'error' | 'doesNotFit'
 /** A branch's distribution point (agent 1.26+). */
 export interface DpStatus {
@@ -1074,3 +1087,22 @@ export interface LiveEvent {
 }
 
 export interface LiveBranch { branchId: string; name: string; devices: number; online: number; connection: string; lastSeen?: string | null }
+
+/** Raw-body PUT with progress (fetch has no upload progress): installers and Windows ISOs are several GB. */
+export function uploadFile(url: string, file: File, onProgress: (pct: number) => void) {
+  return new Promise<void>((resolve, reject) => {
+    const xhr = new XMLHttpRequest()
+    xhr.open('PUT', url)
+    xhr.withCredentials = true
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream')
+    xhr.upload.onprogress = e => e.lengthComputable && onProgress((100 * e.loaded) / e.total)
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) return resolve()
+      let msg = xhr.statusText
+      try { msg = JSON.parse(xhr.responseText).error ?? msg } catch { /* not json */ }
+      reject(new ApiError(xhr.status, msg))
+    }
+    xhr.onerror = () => reject(new ApiError(0, 'Upload failed'))
+    xhr.send(file)
+  })
+}
