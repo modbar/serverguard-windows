@@ -64,6 +64,8 @@ public static class DependencyInjection
             services.AddSingleton<Activity.ServerActivityCollectors>();
             services.AddSingleton<Join.IOfflineJoinProvisioner, Join.DjoinProvisioner>();
             services.AddSingleton<Join.JoinService>();
+            services.AddSingleton<Join.IImageTools, Join.DismImageTools>();
+            services.AddSingleton<Join.WindowsImageService>();
             // Reset and join: wired into JoinService (its one-time tokens are accepted as join keys); resolve it at startup.
             services.AddSingleton(sp =>
             {

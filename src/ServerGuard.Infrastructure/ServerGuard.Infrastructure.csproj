@@ -21,4 +21,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
 
+  <ItemGroup>
+    <EmbeddedResource Include="Join\startnet.cmd" LogicalName="ServerGuard.Infrastructure.Join.startnet.cmd" />
+  </ItemGroup>
 </Project>
