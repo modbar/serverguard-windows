@@ -39,10 +39,15 @@ public sealed class ResetJob
     public DateTimeOffset TokenExpiresUtc { get; set; }
     public DateTimeOffset? TokenUsedUtc { get; set; }
     public Guid? JoinRequestId { get; set; }
+    /// <summary><see cref="ResetModes.Reset"/> (Windows' own reset) or <see cref="ResetModes.Image"/> (a fresh image from the server).</summary>
+    public string Mode { get; set; } = ResetModes.Reset;
+    /// <summary>Image mode: download from HQ now instead of waiting for the branch distribution point.</summary>
+    public bool FromHqNow { get; set; }
 }
 
 public sealed record ResetJobView(Guid Id, Guid AgentId, Guid? NewAgentId, string OldName, string NewName, string Branch, bool KeepName, string State,
-    IReadOnlyList<ResetStep> Steps, string RequestedBy, DateTimeOffset RequestedUtc, DateTimeOffset? ResettingUtc, DateTimeOffset? DoneUtc);
+    IReadOnlyList<ResetStep> Steps, string RequestedBy, DateTimeOffset RequestedUtc, DateTimeOffset? ResettingUtc, DateTimeOffset? DoneUtc,
+    string Mode = ResetModes.Reset);
 
 /// <summary>
 /// "Reset and join" jobs: a SuperAdmin resets Windows on a PC's OS drive; the agent stages a kit that brings the PC back with
@@ -57,6 +62,11 @@ public sealed class ResetJoinService(
     public const int QuietMinutes = 240;
     public const string AlertPrefix = "reset-not-back:";
     public const string NoDataDriveOk = "no-data-drive-ok";
+    public const string UnsupportedHardwareOk = "unsupported-hw-ok";
+    public const string HqNow = "hq-now";
+
+    /// <summary>The server's Windows image (image mode); set at startup.</summary>
+    public WindowsImageService? Images { get; set; }
 
     private readonly string _jobsFile = JsonFile.PathOf("join", "reset-jobs.json");
     private readonly string _settingsFile = JsonFile.PathOf("join", "reset-kit.json");
@@ -71,7 +81,7 @@ public sealed class ResetJoinService(
     }
 
     private static ResetJobView View(ResetJob j) => new(j.Id, j.AgentId, j.NewAgentId, j.OldName, j.NewName, j.Branch, j.KeepName, j.State, j.Steps, j.RequestedBy,
-        j.RequestedUtc, j.ResettingUtc, j.DoneUtc);
+        j.RequestedUtc, j.ResettingUtc, j.DoneUtc, j.Mode);
 
     // ---------------- settings ----------------
 
@@ -95,17 +105,35 @@ public sealed class ResetJoinService(
             return Load().Where(j => agentId is null || j.AgentId == agentId || j.NewAgentId == agentId).OrderByDescending(j => j.RequestedUtc).Select(View).ToList();
     }
 
-    public async Task<ResetJobView> StartAsync(Guid agentId, ResetStartRequest req, string actor, CancellationToken ct)
+    public Task<ResetJobView> StartAsync(Guid agentId, ResetStartRequest req, string actor, CancellationToken ct) =>
+        StartCoreAsync(agentId, req.BranchId, req.ConfirmName, ResetModes.Reset, false, req.NoDataDriveOk ? [NoDataDriveOk] : [], actor, ct);
+
+    /// <summary>"Install fresh Windows and join": like <see cref="StartAsync"/>, with the server's Windows image instead of Windows' own reset.</summary>
+    public Task<ResetJobView> StartImageAsync(Guid agentId, ImageStartRequest req, string actor, CancellationToken ct)
     {
+        List<string> flags = [];
+        if (req.NoDataDriveOk) flags.Add(NoDataDriveOk);
+        if (req.UnsupportedHardwareOk) flags.Add(UnsupportedHardwareOk);
+        if (req.FromHqNow) flags.Add(HqNow);
+        return StartCoreAsync(agentId, req.BranchId, req.ConfirmName, ResetModes.Image, req.FromHqNow, flags, actor, ct);
+    }
+
+    private async Task<ResetJobView> StartCoreAsync(Guid agentId, Guid branchId, string? confirmName, string mode, bool fromHqNow, List<string> flags,
+        string actor, CancellationToken ct)
+    {
+        var image = mode == ResetModes.Image;
+        var command = image ? AgentCommandTypes.ImageAndJoin : AgentCommandTypes.ResetAndJoin;
         var agent = agents.Get(agentId) ?? throw new KeyNotFoundException("Agent not found.");
         var last = agent.Last ?? throw new ArgumentException("This device has not reported yet.");
-        if (!string.Equals((req.ConfirmName ?? "").Trim(), agent.MachineName, StringComparison.OrdinalIgnoreCase))
+        if (!string.Equals((confirmName ?? "").Trim(), agent.MachineName, StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException($"Type the computer name ({agent.MachineName}) to confirm.");
         if (last.Os.Contains("Server", StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("Servers and domain controllers cannot be reset from here.");
-        if (!AgentFeatures.Supports(last.AgentVersion, AgentCommandTypes.ResetAndJoin))
-            throw new ArgumentException($"Update the agent on this device first (needs {AgentFeatures.MinResetJoin} or later).");
-        var branch = join.Branches().FirstOrDefault(b => b.Id == req.BranchId) ?? throw new ArgumentException("Choose the branch this PC belongs to.");
+        if (!AgentFeatures.Supports(last.AgentVersion, command))
+            throw new ArgumentException($"Update the agent on this device first (needs {AgentFeatures.MinimumFor(command)} or later).");
+        if (image && Images?.Ready() is null)
+            throw new ArgumentException("Upload a Windows ISO first (Join devices > Reset kit).");
+        var branch = join.Branches().FirstOrDefault(b => b.Id == branchId) ?? throw new ArgumentException("Choose the branch this PC belongs to.");
         var kit = Settings();
         if (kit.AnyDeskPackageId is not { } any || packages.Find(any, ResetKitRoles.AnyDesk) is null)
             throw new ArgumentException("Choose the AnyDesk package for the reset kit first (Join devices > Reset kit).");
@@ -129,6 +157,7 @@ public sealed class ResetJoinService(
             AgentId = agentId, OldName = agent.MachineName, BranchId = branch.Id, Branch = branch.Name, NewName = name, KeepName = keep,
             RequestedBy = actor, RequestedUtc = now, TokenHash = JoinTokens.Hash(token), ProtectedToken = secrets.Protect(token)!,
             TokenExpiresUtc = now + TokenLifetime, Steps = [new ResetStep(ResetJobStates.Requested, true, $"by {actor}", now)],
+            Mode = mode, FromHqNow = fromHqNow,
         };
         lock (_lock)
         {
@@ -138,8 +167,9 @@ public sealed class ResetJoinService(
             jobs.Add(job);
             Save(jobs);
         }
-        agents.Queue(agentId, AgentCommandTypes.ResetAndJoin, job.Id.ToString("N") + (req.NoDataDriveOk ? "|" + NoDataDriveOk : ""), actor, fromResetJob: true);
-        logger.LogWarning("Reset and join requested by {Actor} for {Machine} → {Name} (branch {Branch})", actor, agent.MachineName, name, branch.Name);
+        agents.Queue(agentId, command, string.Join('|', [job.Id.ToString("N"), .. flags]), actor, fromResetJob: true);
+        logger.LogWarning("{Mode} and join requested by {Actor} for {Machine} → {Name} (branch {Branch})", image ? "Fresh Windows" : "Reset", actor,
+            agent.MachineName, name, branch.Name);
         return View(job);
     }
 
@@ -152,7 +182,8 @@ public sealed class ResetJoinService(
         {
             var jobs = Load();
             var j = jobs.FirstOrDefault(x => x.Id == jobId);
-            if (j is null || !ResetJobStates.IsOpen(j.State) || ResetJobStates.Rank(j.State) >= ResetJobStates.Rank(ResetJobStates.Resetting)) return false;
+            // Installing (image) comes before Resetting in the order: both are past the point of no return.
+            if (j is null || !ResetJobStates.IsOpen(j.State) || ResetJobStates.Rank(j.State) >= ResetJobStates.Rank(ResetJobStates.Installing)) return false;
             Close(j, ResetJobStates.Cancelled, false, $"by {actor}");
             Save(jobs);
             return true;
@@ -181,7 +212,13 @@ public sealed class ResetJoinService(
         var network = join.ResetZeroTierNetwork(job.BranchId, job.OldName, agent is not null && HadZeroTier(agent));
         if (network is not null && kit.ZeroTierPackageId is { } z && packages.Find(z, ResetKitRoles.ZeroTier) is { } zt) installers.Add(zt);
         return new ResetKitManifest(job.Id, job.NewName, job.KeepName, serverUrl, thumbprint, secrets.Unprotect(job.ProtectedToken) ?? "",
-            agents.EnrollmentKey(), network, installers);
+            agents.EnrollmentKey(), network, installers, job.Mode, job.Mode == ResetModes.Image ? ImageKit(job) : null);
+    }
+
+    private WindowsImageKit ImageKit(ResetJob job)
+    {
+        var image = Images?.Ready() ?? throw new InvalidOperationException("The Windows image was deleted from the server; upload it again.");
+        return new WindowsImageKit(image.Files, image.Edition, image.Language, image.Version, GenericKeys.For(image.Edition) ?? "", Images.KeyFor(), false);
     }
 
     /// <summary>
@@ -207,7 +244,7 @@ public sealed class ResetJoinService(
                 return true;
             }
             var current = ResetJobStates.Rank(j.State);
-            if (rank < current) return r.State != ResetJobStates.Resetting;
+            if (rank < current) return r.State is not (ResetJobStates.Resetting or ResetJobStates.Installing);
             if (rank == current) { j.Steps.Add(new ResetStep(r.State, true, detail, clock.GetUtcNow())); Save(jobs); return true; }
             Advance(j, r.State, detail);
             Save(jobs);
@@ -220,7 +257,7 @@ public sealed class ResetJoinService(
         var now = clock.GetUtcNow();
         j.State = state;
         j.Steps.Add(new ResetStep(state, true, detail, now));
-        if (state == ResetJobStates.Resetting)
+        if (state is ResetJobStates.Resetting or ResetJobStates.Installing)
         {
             j.ResettingUtc = now;
             agents.SetQuiet(j.AgentId, QuietMinutes, "reset-and-join");
@@ -286,6 +323,12 @@ public sealed class ResetJoinService(
         {
             var jobs = Load();
             var changed = false;
+            // Never got to the reset / install (e.g. waiting for the distribution point): the job dies with its token.
+            foreach (var j in jobs.Where(x => ResetJobStates.IsOpen(x.State) && x.ResettingUtc is null && now > x.TokenExpiresUtc))
+            {
+                Close(j, ResetJobStates.Failed, false, "The job did not reach the install within 7 days; its join token expired.");
+                changed = true;
+            }
             foreach (var j in jobs.Where(x => ResetJobStates.IsOpen(x.State) && x.ResettingUtc is not null))
             {
                 // The join token's 7 days are over: nothing can finish this job any more.
@@ -316,7 +359,8 @@ public sealed class ResetJoinService(
                 {
                     var key = AlertPrefix + j.Id;
                     active.Add(key);
-                    alerts.Raise(key, Severity.Warning, "devices", $"{j.OldName} was reset but has not come back as {j.NewName}",
+                    alerts.Raise(key, Severity.Warning, "devices",
+                        j.Mode == ResetModes.Image ? $"{j.OldName} got a fresh Windows but has not come back as {j.NewName}" : $"{j.OldName} was reset but has not come back as {j.NewName}",
                         $"Reset started at {j.ResettingUtc:u}; last step: {j.Steps.LastOrDefault()?.State}. Connect with AnyDesk or check the PC on site.", j.OldName);
                 }
             }

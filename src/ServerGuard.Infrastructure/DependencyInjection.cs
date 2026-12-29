@@ -75,6 +75,7 @@ public static class DependencyInjection
                     sp.GetRequiredService<Join.IResetKitPackages>(), ct => domain.GetDomainInfoAsync(ct), sp.GetRequiredService<TimeProvider>(),
                     sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<Join.ResetJoinService>>());
                 join.Resets = resets;
+                resets.Images = sp.GetRequiredService<Join.WindowsImageService>();
                 return resets;
             });
             services.AddSingleton<Files.FileServerService>();

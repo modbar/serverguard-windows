@@ -47,10 +47,10 @@ public class ResetJoinServiceTests : IDisposable
 {
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "sg-reset-" + Guid.NewGuid().ToString("N"));
     private readonly string _previous = Infrastructure.Storage.JsonFile.DataDirectory;
-    private readonly ManualClock _clock = new(new DateTimeOffset(2026, 12, 29, 9, 0, 0, TimeSpan.Zero));
-    private readonly Infrastructure.Storage.SecretBox _secrets = new(new FakeMachineProtector());
-    private readonly Infrastructure.Agents.AgentRegistry _agents;
-    private readonly Infrastructure.Monitoring.AlertService _alerts;
+    internal readonly ManualClock _clock = new(new DateTimeOffset(2026, 12, 29, 9, 0, 0, TimeSpan.Zero));
+    internal readonly Infrastructure.Storage.SecretBox _secrets = new(new FakeMachineProtector());
+    internal readonly Infrastructure.Agents.AgentRegistry _agents;
+    internal readonly Infrastructure.Monitoring.AlertService _alerts;
     internal readonly FakeProvisioner Provisioner = new();
     internal readonly Infrastructure.Join.JoinService Join;
     internal readonly Infrastructure.Join.ResetJoinService Resets;
