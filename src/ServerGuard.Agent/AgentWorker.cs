@@ -157,11 +157,13 @@ public sealed class AgentWorker : Microsoft.Extensions.Hosting.BackgroundService
         _credProtect.Tick(client, config.AgentId, secret, stoppingToken); // background, every 10 minutes
         _sysmon.Tick(client, config.AgentId, secret, stoppingToken);      // background, every 5 minutes
         _dp.Tick(client, config.AgentId, secret, stoppingToken);          // background, every 5 minutes (branch distribution point)
+        if (OperatingSystem.IsWindows() && Interlocked.Exchange(ref _imageLeftoverChecked, 1) == 0)
+            _ = RecoverImageAsync(client, config.AgentId, secret, stoppingToken); // once per start: a fresh install that did not happen
         foreach (var cmd in response.Commands)
         {
             AgentLog.Write($"Command {cmd.Type} from {cmd.CreatedBy}");
             if (cmd.Type == AgentCommandTypes.Inventory) _forceInventory = true;
-            if (cmd.Type is AgentCommandTypes.ResetAndJoin or AgentCommandTypes.RetryJoin && OperatingSystem.IsWindows())
+            if (cmd.Type is AgentCommandTypes.ResetAndJoin or AgentCommandTypes.RetryJoin or AgentCommandTypes.ImageAndJoin && OperatingSystem.IsWindows())
             {
                 _ = RunResetJoinAsync(client, config.AgentId, secret, cmd, stoppingToken); // minutes of copying; reports keep going
                 continue;
@@ -184,6 +186,23 @@ public sealed class AgentWorker : Microsoft.Extensions.Hosting.BackgroundService
     }
 
     private int _resetRunning;
+    private int _imageLeftoverChecked;
+
+    /// <summary>A temporary SGIMAGE partition from a fresh install that did not happen (WinPE refused the partition, or the agent stopped):
+    /// reported to the server as failed, with WinPE's log, and removed.</summary>
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private async Task RecoverImageAsync(ServerClient client, Guid agentId, string secret, CancellationToken ct)
+    {
+        if (Interlocked.CompareExchange(ref _resetRunning, 1, 0) != 0) return;
+        try
+        {
+            await ImageJoin.ImageJoinRunner.RecoverAsync(new ImageJoin.WindowsImageSystem(client, agentId, secret, _bitlocker),
+                s => client.ReportResetStepAsync(agentId, secret, s, ct), ct);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException and not OperationCanceledException) { AgentLog.Write($"Fresh Windows: leftover check failed: {ex.Message}"); }
+        catch (OperationCanceledException) { }
+        finally { Interlocked.Exchange(ref _resetRunning, 0); }
+    }
 
     /// <summary>Reset and join (checks, copy, kit, reset) or its "retry join", beside the report loop; one at a time.</summary>
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
@@ -202,6 +221,10 @@ public sealed class AgentWorker : Microsoft.Extensions.Hosting.BackgroundService
                         try { await client.ReportResetStepAsync(agentId, secret, new ServerGuard.Core.Join.ResetStepReport(job, ServerGuard.Core.Join.ResetJobStates.Joining, r.Ok, r.Output), ct); }
                         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or IOException) { }
                 }
+                else if (cmd.Type == AgentCommandTypes.ImageAndJoin)
+                    r = await ImageJoin.ImageJoinRunner.RunAsync(cmd.Argument, s => client.ReportResetStepAsync(agentId, secret, s, ct),
+                        job => client.GetResetKitAsync(agentId, secret, job, ct), new ImageJoin.WindowsImageSystem(client, agentId, secret, _bitlocker),
+                        ImageJoin.ImageJoinRunner.BeforeRestart, ct);
                 else
                     r = await ResetJoin.ResetJoinRunner.RunAsync(cmd.Argument, s => client.ReportResetStepAsync(agentId, secret, s, ct),
                         job => client.GetResetKitAsync(agentId, secret, job, ct), new ResetJoin.WindowsResetSystem(client, agentId, secret, _bitlocker),

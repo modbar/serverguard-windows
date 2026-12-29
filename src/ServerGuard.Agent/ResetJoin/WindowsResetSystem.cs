@@ -48,7 +48,7 @@ public sealed class WindowsResetSystem(ServerClient client, Guid agentId, string
         'started'
         """;
 
-    private static async Task<(bool Ok, string Output)> PowerShellAsync(string script, TimeSpan timeout, CancellationToken ct) =>
+    internal static async Task<(bool Ok, string Output)> PowerShellAsync(string script, TimeSpan timeout, CancellationToken ct) =>
         await Probes.RunAsync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", Probes.Encode(script)], timeout, ct);
 
     public async Task<(IReadOnlyList<string> Problems, IReadOnlyList<CopyItem> Copy, string Summary)> InspectAsync(bool noDataDriveOk, CancellationToken ct)
@@ -77,7 +77,7 @@ public sealed class WindowsResetSystem(ServerClient client, Guid agentId, string
         return (ResetChecks.Problems(facts), copy, summary);
     }
 
-    private static async Task<IReadOnlyList<VolumeInfo>> VolumesAsync(CancellationToken ct)
+    internal static async Task<IReadOnlyList<VolumeInfo>> VolumesAsync(CancellationToken ct)
     {
         var (ok, output) = await PowerShellAsync(VolumesScript, TimeSpan.FromMinutes(1), ct);
         if (!ok || string.IsNullOrWhiteSpace(output)) return [];
@@ -87,7 +87,7 @@ public sealed class WindowsResetSystem(ServerClient client, Guid agentId, string
             e.GetProperty("fs").GetString() ?? "", e.GetProperty("locked").GetBoolean(), e.GetProperty("free").GetInt64(), e.GetProperty("os").GetBoolean())).ToList();
     }
 
-    private static long FolderSize(string path)
+    internal static long FolderSize(string path)
     {
         try
         {
@@ -98,13 +98,13 @@ public sealed class WindowsResetSystem(ServerClient client, Guid agentId, string
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return 0; }
     }
 
-    private static bool WiredUp() => NetworkInterface.GetAllNetworkInterfaces().Any(n => n.OperationalStatus == OperationalStatus.Up
+    internal static bool WiredUp() => NetworkInterface.GetAllNetworkInterfaces().Any(n => n.OperationalStatus == OperationalStatus.Up
         && n.NetworkInterfaceType is NetworkInterfaceType.Ethernet or NetworkInterfaceType.GigabitEthernet
         && !n.Description.Contains("ZeroTier", StringComparison.OrdinalIgnoreCase) && !n.Description.Contains("Virtual", StringComparison.OrdinalIgnoreCase)
         && n.GetIPProperties().GatewayAddresses.Count > 0);
 
     /// <summary>Saved Wi-Fi profiles, from the profile files (netsh's text is translated on Arabic Windows).</summary>
-    private static int WifiProfiles() => ResetChecks.CountWifiProfiles(
+    internal static int WifiProfiles() => ResetChecks.CountWifiProfiles(
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), @"Microsoft\Wlansvc\Profiles\Interfaces"));
 
     /// <summary>A ResetConfig.xml we did not write (the PC maker's): never overwritten. Ours, left by a stopped run, is replaced.</summary>
@@ -145,9 +145,12 @@ public sealed class WindowsResetSystem(ServerClient client, Guid agentId, string
         }
     }
 
-    public async Task StageKitAsync(ResetKitManifest m, CancellationToken ct)
+    public Task StageKitAsync(ResetKitManifest m, CancellationToken ct) => StageKitIntoAsync(m, ResetKitFiles.KitFolder, ct);
+
+    /// <summary>Part 1's kit into <paramref name="kit"/>. For an image job (<see cref="ResetKitManifest.Image"/>) the unattend takes the
+    /// image's language and setup key, and no ResetConfig.xml is written (WinPE runs after-image.cmd itself).</summary>
+    internal async Task StageKitIntoAsync(ResetKitManifest m, string kit, CancellationToken ct)
     {
-        var kit = ResetKitFiles.KitFolder;
         if (Directory.Exists(kit)) Directory.Delete(kit, recursive: true);
         Directory.CreateDirectory(kit);
         // Only SYSTEM and Administrators: the kit holds the join token and the enrollment key until the join succeeds.
@@ -185,13 +188,21 @@ public sealed class WindowsResetSystem(ServerClient client, Guid agentId, string
         var (_, localeJson) = await PowerShellAsync(LocaleScript, TimeSpan.FromMinutes(1), ct);
         var (input, system, ui, user) = ParseLocale(localeJson);
         var utf8 = new UTF8Encoding(false);
+        var group = AdministratorsGroup();
+        string? productKey = null;
+        if (m.Image is { } image)
+        {
+            group = ImageJoin.ImageScripts.AdministratorsGroupFor(image.Language, ui, group); // a name of another language may not exist
+            ui = image.Language;
+            productKey = image.GenericKey is { Length: > 0 } k ? k : null;
+        }
         File.WriteAllText(Path.Combine(kit, "unattend.xml"),
-            ResetKitFiles.UnattendXml(m.ComputerName, input, system, ui, user, TimeZoneInfo.Local.Id, ResetKitFiles.NewSetupPassword(), AdministratorsGroup()), utf8);
+            ResetKitFiles.UnattendXml(m.ComputerName, input, system, ui, user, TimeZoneInfo.Local.Id, ResetKitFiles.NewSetupPassword(), group, productKey), utf8);
         File.WriteAllText(Path.Combine(kit, "SetupComplete.cmd"), ResetKitFiles.SetupCompleteCmd(), Encoding.ASCII);
         File.WriteAllText(Path.Combine(kit, "after-image.cmd"), ResetKitFiles.AfterImageCmd(), Encoding.ASCII);
         File.WriteAllText(Path.Combine(kit, "first-boot.ps1"), ResetKitFiles.FirstBootScript(), new UTF8Encoding(true));
         File.WriteAllText(Path.Combine(kit, "first-boot.json"), JsonSerializer.Serialize(ResetKitFiles.FirstBoot(m, anyDesk, zeroTier)), utf8);
-        File.WriteAllText(ResetKitFiles.ResetConfigPath, ResetKitFiles.ResetConfigXml(), utf8);
+        if (m.Image is null) File.WriteAllText(ResetKitFiles.ResetConfigPath, ResetKitFiles.ResetConfigXml(), utf8);
     }
 
     private static (string Input, string System, string Ui, string User) ParseLocale(string json)

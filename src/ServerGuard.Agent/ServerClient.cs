@@ -178,6 +178,20 @@ public sealed class ServerClient : IDisposable
         return await res.Content.ReadFromJsonAsync<ServerGuard.Core.Join.ResetKitManifest>(ct) ?? throw new InvalidOperationException("Empty reset kit.");
     }
 
+    /// <summary>A Windows image file of an image job from HQ (agent 1.27+), appended from <paramref name="offset"/> (Range) to resume.</summary>
+    public async Task DownloadImageFileAsync(Guid agentId, string secret, Guid jobId, string sha256, string target, long offset, CancellationToken ct)
+    {
+        using var msg = AgentRequest(HttpMethod.Get, $"api/agent/reset-kit/{jobId}/image/{sha256.ToLowerInvariant()}", agentId, secret);
+        if (offset > 0) msg.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(offset, null);
+        using var dl = new HttpClient(new HttpClientHandler { ServerCertificateCustomValidationCallback = _validate }) { BaseAddress = _http.BaseAddress, Timeout = TimeSpan.FromHours(12) };
+        using var res = await dl.SendAsync(msg, HttpCompletionOption.ResponseHeadersRead, ct);
+        res.EnsureSuccessStatusCode();
+        var resumed = offset > 0 && res.StatusCode == System.Net.HttpStatusCode.PartialContent;
+        Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+        await using var output = new FileStream(target, resumed ? FileMode.Append : FileMode.Create, FileAccess.Write);
+        await res.Content.CopyToAsync(output, ct);
+    }
+
     public async Task ReportResetStepAsync(Guid agentId, string secret, ServerGuard.Core.Join.ResetStepReport report, CancellationToken ct)
     {
         using var msg = AgentRequest(HttpMethod.Post, "api/agent/reset-step", agentId, secret);

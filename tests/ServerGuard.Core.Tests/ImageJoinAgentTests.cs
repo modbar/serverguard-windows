@@ -241,4 +241,62 @@ public class ImageJoinAgentTests
         Assert.Contains("/ato", ps);
         Assert.DoesNotContain("Write-Log \"licence $($cfg.LicenceKey", ps);
     }
+
+    // ---------------- Task 9: what the PC reports about its disk ----------------
+
+    [Fact]
+    public void ImageFacts_Parse_GptUefi()
+    {
+        const string json = """
+            {"style":"GPT","dynamic":false,"count":4,"extended":false,"active":false,"firmware":"UEFI","disk":0,"partition":3,"offset":629145600,
+             "size":214748364800,"diskId":"{11111111-2222-3333-4444-555555555555}","shrinkable":128849018880,"free":161061273600,"encrypted":true,
+             "tpm":"2.0, 0, 1.59","secureBoot":true,"arch":"AMD64","productType":1}
+            """;
+        var f = ImageFacts.Parse(json, dataKeysEscrowed: true);
+        Assert.Equal(Good() with { OsEncrypted = true, ShrinkableBytes = 128849018880, FreeBytes = 161061273600 }, f);
+    }
+
+    [Fact]
+    public void ImageFacts_Parse_MbrBiosActive()
+    {
+        const string json = """
+            {"style":"MBR","dynamic":false,"count":2,"extended":false,"active":true,"firmware":"Legacy","disk":1,"partition":2,"offset":105906176,
+             "size":107374182400,"diskId":"1a2b3c4d","shrinkable":1,"free":2,"encrypted":false,"tpm":"","secureBoot":false,"arch":"AMD64","productType":1}
+            """;
+        var f = ImageFacts.Parse(json, dataKeysEscrowed: false);
+        Assert.Equal("MBR", f.PartitionStyle);
+        Assert.Equal("BIOS", f.Firmware);
+        Assert.True(f.OsIsActiveSystemPartition);
+        Assert.Equal("1A2B3C4D", f.DiskId);
+        Assert.False(f.DataKeysEscrowed);
+    }
+
+    [Fact]
+    public void ImageFacts_Parse_MissingTpm_IsFalse()
+    {
+        const string json = """{"style":"GPT","firmware":"UEFI","disk":0,"partition":3,"offset":1,"size":2,"shrinkable":3,"free":4,"arch":"AMD64","productType":1}""";
+        var f = ImageFacts.Parse(json, true);
+        Assert.False(f.Tpm20);
+        Assert.False(f.SecureBootCapable);
+        Assert.False(ImageFacts.Parse(json.Replace("\"productType\":1", "\"tpm\":\"1.2, 2, 3\",\"productType\":1"), true).Tpm20);
+    }
+
+    [Fact]
+    public void ImageFile_Paths_OnTheTemporaryPartition()
+    {
+        Assert.Equal(@"S:\sources\boot.wim", ImageFacts.PathOn("S:", WindowsImageFiles.BootWim));
+        Assert.Equal(@"S:\boot\boot.sdi", ImageFacts.PathOn("S:", WindowsImageFiles.BootSdi));
+        Assert.Equal(@"S:\install.wim", ImageFacts.PathOn("S:", WindowsImageFiles.InstallWim));
+        Assert.Throws<ArgumentException>(() => ImageFacts.PathOn("S:", @"..\evil"));
+    }
+
+    [Fact]
+    public void OurBcdEntries_FromEnumOutput_AnyLanguage()
+    {
+        const string output = "Windows Boot Manager\r\n--------------------\r\nidentifier              {9dea862c-5cdd-4e70-acc1-f32b344d4795}\r\ndescription             Windows Boot Manager\r\n\r\n"
+            + "\u0645\u062d\u0645\u0644 \u062a\u0645\u0647\u064a\u062f\r\n\u0627\u0644\u0645\u0639\u0631\u0641 {0cb3b571-2f2e-4343-a879-d86a476d7215}\r\n\u0627\u0644\u0648\u0635\u0641 ServerGuard install\r\n\r\n"
+            + "Device options\r\nidentifier              {1cb3b571-2f2e-4343-a879-d86a476d7215}\r\ndescription             ServerGuard ramdisk\r\n\r\n"
+            + "Windows Boot Loader\r\nidentifier              {current}\r\ndescription             Windows 11\r\n";
+        Assert.Equal(["{0cb3b571-2f2e-4343-a879-d86a476d7215}", "{1cb3b571-2f2e-4343-a879-d86a476d7215}"], ImageScripts.OurBcdEntries(output));
+    }
 }

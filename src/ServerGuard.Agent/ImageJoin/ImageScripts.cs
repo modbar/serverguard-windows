@@ -48,6 +48,12 @@ public static partial class ImageScripts
     /// <summary>The id in bcdedit's "The entry {…} was successfully created." (any language).</summary>
     public static string? ParseCreatedId(string output) => BraceGuid().Match(output) is { Success: true } m ? m.Value.ToLowerInvariant() : null;
 
+    /// <summary>Our entries in <c>bcdedit /enum all</c> (found by their descriptions, which are ours; the labels are translated).</summary>
+    public static IReadOnlyList<string> OurBcdEntries(string enumOutput) =>
+        [.. System.Text.RegularExpressions.Regex.Split(enumOutput.Replace("\r\n", "\n"), @"\n\s*\n")
+            .Where(b => b.Contains("ServerGuard install", StringComparison.Ordinal) || b.Contains("ServerGuard ramdisk", StringComparison.Ordinal))
+            .Select(b => BraceGuid().Match(b)).Where(m => m.Success).Select(m => m.Value.ToLowerInvariant())];
+
     // ---------------- WinPE ----------------
 
     /// <summary>
