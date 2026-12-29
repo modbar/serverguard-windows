@@ -263,4 +263,92 @@ public class DistributionPointServiceTests : DistributionPointFixture
         Dp.ReportState(other.Id, bad);
         Assert.Equal(0, Dp.Get(b.Id)!.FailedPasses);
     }
+
+    private bool Open(string key) => Alerts.List(true).Any(a => a.Key == key);
+
+    [Fact]
+    public async Task Evaluate_Off24h_Raises_ThenResolves()
+    {
+        var b = await Branch();
+        var dp = Pc("BR1-PC-001");
+        await Dp.SetAsync(b.Id, Req(dp.Id), "admin", default);
+        Dp.Evaluate(Alerts);
+        Assert.False(Open($"dp:{b.Id}:off"));
+        Clock.Now = Clock.Now.AddHours(25);
+        Dp.Evaluate(Alerts);
+        Assert.True(Open($"dp:{b.Id}:off"));
+        Report(dp);
+        Dp.Evaluate(Alerts);
+        Assert.False(Open($"dp:{b.Id}:off"));
+    }
+
+    [Fact]
+    public async Task Evaluate_ThreeFailedPasses_Raises()
+    {
+        var b = await Branch();
+        var dp = Pc("BR1-PC-001");
+        await Dp.SetAsync(b.Id, Req(dp.Id), "admin", default);
+        for (var i = 0; i < 3; i++)
+        {
+            Dp.Evaluate(Alerts);
+            Assert.False(Open($"dp:{b.Id}:sync"));
+            Dp.ReportState(dp.Id, new DpStateReport([], 0, 800 * Gb, Clock.GetUtcNow().AddMinutes(i), "HQ unreachable", "THUMB"));
+        }
+        Dp.Evaluate(Alerts);
+        Assert.True(Open($"dp:{b.Id}:sync"));
+    }
+
+    [Fact]
+    public async Task Evaluate_DoesNotFit_Info()
+    {
+        var b = await Branch();
+        var dp = Pc("BR1-PC-001");
+        await Package("Huge", 2048);
+        await Dp.SetAsync(b.Id, Req(dp.Id), "admin", default);
+        await Dp.WantedAsync(b.Id, default);
+        Dp.ReportState(dp.Id, new DpStateReport([], 0, 800 * Gb, Clock.GetUtcNow(), null, "THUMB"));
+        Dp.Evaluate(Alerts);
+        Assert.False(Open($"dp:{b.Id}:fit"));
+        // the drive is nearly full: only 1000 bytes above the 10 GB floor
+        Dp.ReportState(dp.Id, new DpStateReport([], 0, 10 * Gb + 1000, Clock.GetUtcNow().AddMinutes(1), null, "THUMB"));
+        Dp.Evaluate(Alerts);
+        var a = Assert.Single(Alerts.List(true), x => x.Key == $"dp:{b.Id}:fit");
+        Assert.Equal(Infrastructure.Monitoring.Severity.Info, a.Severity);
+        Assert.Equal("doesNotFit", Assert.Single(Dp.Status()).State);
+    }
+
+    [Fact]
+    public async Task Evaluate_Removed_ResolvesAll()
+    {
+        var b = await Branch();
+        var dp = Pc("BR1-PC-001");
+        await Dp.SetAsync(b.Id, Req(dp.Id), "admin", default);
+        Clock.Now = Clock.Now.AddHours(25);
+        Dp.Evaluate(Alerts);
+        Assert.True(Open($"dp:{b.Id}:off"));
+        await Dp.RemoveAsync(b.Id, "admin");
+        Dp.Evaluate(Alerts);
+        Assert.DoesNotContain(Alerts.List(true), x => x.Key.StartsWith("dp:", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Status_ShowsChipAndFallbacks()
+    {
+        var b = await Branch();
+        var dp = Pc("BR1-PC-001");
+        var p = await Package("App", 10);
+        await Dp.SetAsync(b.Id, Req(dp.Id), "admin", default);
+        Assert.Equal("syncing", Assert.Single(Dp.Status()).State);
+        Dp.ReportState(dp.Id, new DpStateReport([p.Sha256], 10, 800 * Gb, Clock.GetUtcNow(), null, "THUMB"));
+        await Dp.WantedAsync(b.Id, default);
+        var v = Assert.Single(Dp.Status());
+        Assert.Equal("synced", v.State);
+        Assert.Equal(1, v.Held);
+        Assert.Equal(1, v.Wanted);
+        Assert.Equal("BR1-PC-001", v.Device);
+        Dp.RecordFallback(Pc("BR1-PC-002", lanIp: "192.168.20.12").Id, new DpFallbackReport(p.Sha256, "connect"));
+        Assert.Equal(1, Assert.Single(Dp.Status()).Fallbacks7d);
+        Clock.Now = Clock.Now.AddHours(1);
+        Assert.Equal("off", Assert.Single(Dp.Status()).State);
+    }
 }

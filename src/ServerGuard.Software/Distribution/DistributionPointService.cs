@@ -30,6 +30,20 @@ public sealed class DistributionPoint
     public DateTimeOffset SetUtc { get; set; }
 }
 
+public sealed record DpStatusView(
+    Guid BranchId, string Branch, Guid AgentId, string Device, string State, int Held, int Wanted, long BytesUsed, long WantedBytes, long QuotaBytes,
+    long? FreeBytes, DateTimeOffset? LastSyncUtc, DateTimeOffset? SeenUtc, string? LastError, int Fallbacks7d, IReadOnlyList<string> Waiting,
+    string Drive, int QuotaGb, string WindowStart, string WindowEnd, int SpeedMbit, int Port);
+
+public static class DpStates
+{
+    public const string Synced = "synced";
+    public const string Syncing = "syncing";
+    public const string Off = "off";
+    public const string Error = "error";
+    public const string DoesNotFit = "doesNotFit";
+}
+
 public sealed record DpRequest(Guid AgentId, string Drive, int QuotaGb, string WindowStart, string WindowEnd, int SpeedMbit, int Port);
 
 /// <summary>Distribution points per branch: settings, the files each should hold, what it reports, and (for branch PCs) where to
@@ -43,6 +57,10 @@ public sealed class DistributionPointService(
     private readonly Lock _lock = new();
     private readonly Dictionary<Guid, (DateTimeOffset At, IReadOnlyList<DpContentItem> Items)> _wanted = [];
     private readonly Dictionary<string, IReadOnlyList<Guid>> _waiting = new(StringComparer.OrdinalIgnoreCase);
+    private readonly List<(Guid BranchId, DateTimeOffset At, DpFallbackReport Report)> _fallbacks = [];
+    public static readonly TimeSpan OffAlertAfter = TimeSpan.FromHours(24);
+    public const int FailedPassesAlert = 3;
+    public const string AlertPrefix = "dp:";
 
     private List<DistributionPoint> Load() => JsonFile.Load<List<DistributionPoint>>(_file) ?? [];
 
@@ -258,5 +276,101 @@ public sealed class DistributionPointService(
     public IReadOnlyDictionary<string, IReadOnlyList<Guid>> Waiting()
     {
         lock (_lock) return new Dictionary<string, IReadOnlyList<Guid>>(_waiting, StringComparer.OrdinalIgnoreCase);
+    }
+
+    // ---------------- status, fallbacks and alerts ----------------
+
+    /// <summary>A branch PC could not use its distribution point (kept 7 days, shown on the DP card).</summary>
+    public void RecordFallback(Guid agentId, DpFallbackReport r)
+    {
+        var client = agents.Get(agentId);
+        var dp = All().FirstOrDefault(d => Branch(d.BranchId) is { } b && IpIn(client, b.Subnets) is not null);
+        if (dp is null) return;
+        var now = clock.GetUtcNow();
+        lock (_lock)
+        {
+            _fallbacks.RemoveAll(f => now - f.At > TimeSpan.FromDays(7));
+            if (_fallbacks.Count < 10_000) _fallbacks.Add((dp.BranchId, now, r));
+        }
+    }
+
+    private IReadOnlyList<DpContentItem>? CachedWanted(Guid branchId)
+    {
+        lock (_lock) return _wanted.TryGetValue(branchId, out var c) ? c.Items : null;
+    }
+
+    /// <summary>The wanted list is bigger than the quota, or than the space the DP said it has above the 10 GB floor.</summary>
+    private static bool DoesNotFit(DistributionPoint dp, IReadOnlyList<DpContentItem>? wanted)
+    {
+        if (wanted is null) return false;
+        var need = wanted.Sum(w => w.Size);
+        var room = dp.QuotaGb * (1L << 30);
+        if (dp.State is { } st) room = Math.Min(room, st.BytesUsed + st.FreeBytes - DpRules.FreeFloorBytes);
+        return need > room;
+    }
+
+    public IReadOnlyList<DpStatusView> Status()
+    {
+        var now = clock.GetUtcNow();
+        var waiting = Waiting();
+        List<DpStatusView> list = [];
+        foreach (var dp in All())
+        {
+            var b = Branch(dp.BranchId);
+            var agent = agents.Get(dp.AgentId);
+            var wanted = CachedWanted(dp.BranchId);
+            var held = dp.State?.Held.ToHashSet(StringComparer.OrdinalIgnoreCase) ?? [];
+            var heldWanted = wanted?.Count(w => held.Contains(w.Sha256)) ?? held.Count;
+            var seen = agent?.LastSeenUtc;
+            var state = seen is null || now - seen > DpRules.SeenWithin ? DpStates.Off
+                : dp.FailedPasses > 0 ? DpStates.Error
+                : DoesNotFit(dp, wanted) ? DpStates.DoesNotFit
+                : dp.State is null || heldWanted < (wanted?.Count ?? 0) ? DpStates.Syncing
+                : DpStates.Synced;
+            int fallbacks;
+            lock (_lock) fallbacks = _fallbacks.Count(f => f.BranchId == dp.BranchId && now - f.At <= TimeSpan.FromDays(7));
+            var machines = b is null ? [] : BranchAgents(b).Select(a => a.MachineName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var names = catalog.Packages().ToDictionary(p => p.Id, p => p.Name);
+            var waitingNames = waiting.Where(w => machines.Contains(w.Key)).SelectMany(w => w.Value).Distinct()
+                .Select(id => names.GetValueOrDefault(id, id.ToString())).Order(StringComparer.OrdinalIgnoreCase).ToList();
+            list.Add(new(dp.BranchId, b?.Name ?? "?", dp.AgentId, agent?.MachineName ?? "?", state, heldWanted, wanted?.Count ?? 0,
+                dp.State?.BytesUsed ?? 0, wanted?.Sum(w => w.Size) ?? 0, dp.QuotaGb * (1L << 30), dp.State?.FreeBytes, dp.State?.LastSyncUtc, seen,
+                dp.State?.LastError, fallbacks, waitingNames, dp.Drive, dp.QuotaGb, dp.WindowStart.ToString("HH:mm", CultureInfo.InvariantCulture),
+                dp.WindowEnd.ToString("HH:mm", CultureInfo.InvariantCulture), dp.SpeedMbit, dp.Port));
+        }
+        return list;
+    }
+
+    /// <summary>Alerts: DP off for 24 h (warning), sync failing 3 passes in a row (warning), files that don't fit (info).</summary>
+    public void Evaluate(Infrastructure.Monitoring.AlertService alerts)
+    {
+        var now = clock.GetUtcNow();
+        HashSet<string> active = [];
+        foreach (var dp in All())
+        {
+            var name = Branch(dp.BranchId)?.Name ?? "?";
+            var agent = agents.Get(dp.AgentId);
+            var device = agent?.MachineName ?? "?";
+            var key = $"{AlertPrefix}{dp.BranchId}:";
+            if (agent?.LastSeenUtc is not { } seen || now - seen > OffAlertAfter)
+            {
+                active.Add(key + "off");
+                alerts.Raise(key + "off", Infrastructure.Monitoring.Severity.Warning, "devices", $"Distribution point of {name} ({device}) has been off for a day",
+                    "Branch PCs download from HQ over the link until it is back. Turn the PC on, or choose another distribution point.", device);
+            }
+            if (dp.FailedPasses >= FailedPassesAlert)
+            {
+                active.Add(key + "sync");
+                alerts.Raise(key + "sync", Infrastructure.Monitoring.Severity.Warning, "devices", $"Distribution point of {name} ({device}) cannot sync",
+                    $"The last {dp.FailedPasses} sync passes failed: {dp.State?.LastError}", device);
+            }
+            if (DoesNotFit(dp, CachedWanted(dp.BranchId)))
+            {
+                active.Add(key + "fit");
+                alerts.Raise(key + "fit", Infrastructure.Monitoring.Severity.Info, "devices", $"Not all files fit on the distribution point of {name}",
+                    "Raise its space quota or free space on its drive; the files that don't fit come from HQ.", device);
+            }
+        }
+        alerts.ResolveOthers(AlertPrefix, active);
     }
 }

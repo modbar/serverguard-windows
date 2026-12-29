@@ -18,6 +18,8 @@ using ServerGuard.Infrastructure.Monitoring;
 
 namespace ServerGuard.Software;
 
+public sealed record UrgentRequest(bool Urgent);
+
 /// <summary>Plug-in entry points: the API host calls these two methods and nothing else.</summary>
 [SupportedOSPlatform("windows")]
 public static class SoftwareModule
@@ -43,8 +45,8 @@ public static class SoftwareModule
         return services;
     }
 
-    private static string Actor(HttpContext c) => c.User.Identity?.Name ?? "?";
-    private static string? Ip(HttpContext c) => c.Connection.RemoteIpAddress?.ToString();
+    internal static string Actor(HttpContext c) => c.User.Identity?.Name ?? "?";
+    internal static string? Ip(HttpContext c) => c.Connection.RemoteIpAddress?.ToString();
     /// <summary>ServerGuard roles of the signed-in user (claim GovernanceModule.RoleClaim).</summary>
     private static string[] Roles(HttpContext c) => [.. c.User.FindAll("sg:role").Select(x => x.Value).Distinct()];
 
@@ -59,14 +61,14 @@ public static class SoftwareModule
         return port == 443 ? $"https://{host}" : $"https://{host}:{port}";
     }
 
-    private static AgentRecord? AgentOf(HttpContext ctx, AgentRegistry reg)
+    internal static AgentRecord? AgentOf(HttpContext ctx, AgentRegistry reg)
     {
         var id = Guid.TryParse(ctx.Request.Headers["X-Agent-Id"], out var g) ? g : Guid.Empty;
         var auth = ctx.Request.Headers.Authorization.ToString();
         return reg.Authenticate(id, auth.StartsWith("Bearer ", StringComparison.Ordinal) ? auth[7..] : null);
     }
 
-    private static async Task<IResult> Guarded(Func<Task<IResult>> work)
+    internal static async Task<IResult> Guarded(Func<Task<IResult>> work)
     {
         try { return await work(); }
         catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
@@ -171,8 +173,21 @@ public static class SoftwareModule
             return Results.Ok();
         });
 
-        g.MapGet("/status", (SoftwareCatalog c, Guid? packageId) =>
-            Results.Ok(c.Status().Where(s => packageId is null || s.PackageId == packageId).OrderBy(s => s.Machine)));
+        g.MapGet("/status", (SoftwareCatalog c, Distribution.DistributionPointService dp, TimeProvider clock, Guid? packageId) =>
+        {
+            var reported = c.Status();
+            // PCs holding back for their branch distribution point's next sync (non-urgent packages it does not have yet).
+            var waiting = dp.Waiting().SelectMany(w => w.Value.Select(id => new DeviceStatus { Machine = w.Key, PackageId = id, State = "waiting", At = clock.GetUtcNow() }))
+                .Where(w => !reported.Any(r => r.PackageId == w.PackageId && string.Equals(r.Machine, w.Machine, StringComparison.OrdinalIgnoreCase)));
+            return Results.Ok(reported.Concat(waiting).Where(s => packageId is null || s.PackageId == packageId).OrderBy(s => s.Machine));
+        });
+        g.MapPost("/packages/{id:guid}/urgent", (Guid id, UrgentRequest req, HttpContext ctx, SoftwareCatalog c, IAuditLog audit, CancellationToken ct) => Guarded(async () =>
+        {
+            var p = await c.SetUrgentAsync(id, req.Urgent);
+            await audit.AppendAsync(new AuditEvent(Actor(ctx), "software.package.urgent", $"{p.Name} {p.Version}", req.Urgent ? "on" : "off", true, Ip(ctx)), ct);
+            return Results.Ok(p);
+        }));
+        Distribution.DistributionEndpoints.MapDistributionPoints(app);
 
         // ---- agents
         var agent = app.MapGroup("/api/agent/software").AllowAnonymous();
