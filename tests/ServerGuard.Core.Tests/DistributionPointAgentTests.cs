@@ -312,4 +312,125 @@ public sealed class DistributionPointAgentTests : IDisposable
             using (var r = await t)
                 Assert.Equal(System.Net.HttpStatusCode.OK, r.StatusCode);
     }
+
+    // ---------------- the DP role on the PC ----------------
+
+    [Fact]
+    public void BindArgs_Shape()
+    {
+        var a = DpHost.BindArgs(8531, "ABCDEF0123");
+        Assert.Equal(["http", "add", "sslcert", "ipport=0.0.0.0:8531", "certhash=ABCDEF0123", $"appid={DpHost.AppId}"], a);
+    }
+
+    [Fact]
+    public void FirewallArgs_LimitsToSubnets()
+    {
+        var a = DpHost.FirewallArgs(8531, ["192.168.20.0/24", "192.168.21.0/24"]);
+        Assert.Equal(["advfirewall", "firewall", "add", "rule", $"name={DpHost.RuleName}", "dir=in", "action=allow", "protocol=TCP",
+            "localport=8531", "remoteip=192.168.20.0/24,192.168.21.0/24"], a);
+    }
+
+    private sealed class FakeHost : IDpHost
+    {
+        public List<string> Calls { get; } = [];
+        public string? ApplyError { get; set; }
+        public Func<DpAgentSettings?>? ServerSettings { get; private set; }
+        public string EnsureCertificate() { Calls.Add("cert"); return "THUMB"; }
+        public Task<string?> ApplyAsync(int port, IReadOnlyList<string> subnets, string thumbprint, string folder, CancellationToken ct)
+        {
+            Calls.Add($"apply {port} {string.Join(',', subnets)} {thumbprint}");
+            System.IO.Directory.CreateDirectory(folder);
+            return Task.FromResult(ApplyError);
+        }
+        public Task RemoveAsync(int port, string? folder, CancellationToken ct)
+        {
+            Calls.Add($"remove {port} {(folder is null ? "keep" : "folder")}");
+            if (folder is not null && System.IO.Directory.Exists(folder)) System.IO.Directory.Delete(folder, true);
+            return Task.CompletedTask;
+        }
+        public void StartServer(string prefix, DpStore store, Func<DpAgentSettings?> settings) { Calls.Add("start " + prefix); ServerSettings = settings; }
+        public void StopServer() => Calls.Add("stop");
+        public long FreeBytes(string folder) => 500 * Gb;
+    }
+
+    private DistributionPointManager Manager(FakeHost host, string? folder = null) =>
+        new(host, Path.Combine(_root, "state"), _ => folder ?? Path.Combine(_root, "dp"), () => new TimeOnly(23, 0), () => DateTimeOffset.UnixEpoch);
+
+    private DpAgentSettings S(int port = 8531, params string[] subnets) =>
+        new(Guid.NewGuid(), "D:", 100 * Gb, new(22, 0), new(6, 0), 0, port, _key, subnets.Length == 0 ? ["192.168.20.0/24"] : subnets);
+
+    private static Task<IReadOnlyList<DpContentItem>> NoContent(CancellationToken _) => Task.FromResult<IReadOnlyList<DpContentItem>>([]);
+
+    [Fact]
+    public async Task Manager_SettingsArrive_AppliesStartsSyncsReports()
+    {
+        var host = new FakeHost();
+        var m = Manager(host);
+        var (src, wanted) = Content(10);
+        DpStateReport? sent = null;
+        await m.RunOnceAsync(S(), _ => Task.FromResult<IReadOnlyList<DpContentItem>>(wanted), src, (r, _) => { sent = r; return Task.CompletedTask; }, default);
+        Assert.Equal(["cert", "apply 8531 192.168.20.0/24 THUMB", "start https://+:8531/sg-dp/"], host.Calls);
+        Assert.NotNull(sent);
+        Assert.Equal("THUMB", sent.Thumbprint);
+        Assert.Equal([wanted[0].Sha256], sent.Held);
+        Assert.NotNull(host.ServerSettings!());
+        // the same settings again: nothing re-applied
+        host.Calls.Clear();
+        await m.RunOnceAsync(S(), NoContent, src, (_, _) => Task.CompletedTask, default);
+        Assert.DoesNotContain(host.Calls, c => c.StartsWith("apply", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Manager_PortChange_Reapplies()
+    {
+        var host = new FakeHost();
+        var m = Manager(host);
+        await m.RunOnceAsync(S(8531), NoContent, new FakeSource(), (_, _) => Task.CompletedTask, default);
+        host.Calls.Clear();
+        await m.RunOnceAsync(S(8600), NoContent, new FakeSource(), (_, _) => Task.CompletedTask, default);
+        Assert.Contains("remove 8531 keep", host.Calls);
+        Assert.Contains("apply 8600 192.168.20.0/24 THUMB", host.Calls);
+        Assert.Contains("start https://+:8600/sg-dp/", host.Calls);
+    }
+
+    [Fact]
+    public async Task Manager_ApplyFails_ReportsError_NoServer()
+    {
+        var host = new FakeHost { ApplyError = "netsh failed" };
+        var m = Manager(host);
+        DpStateReport? sent = null;
+        await m.RunOnceAsync(S(), NoContent, new FakeSource(), (r, _) => { sent = r; return Task.CompletedTask; }, default);
+        Assert.Equal("netsh failed", sent!.LastError);
+        Assert.DoesNotContain(host.Calls, c => c.StartsWith("start", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Manager_SettingsGone_RemovesRole()
+    {
+        var host = new FakeHost();
+        var folder = Path.Combine(_root, "dp");
+        await Manager(host, folder).RunOnceAsync(S(), NoContent, new FakeSource(), (_, _) => Task.CompletedTask, default);
+        Assert.True(System.IO.Directory.Exists(folder));
+        host.Calls.Clear();
+        // a new manager (agent restarted) still knows it was a DP
+        await Manager(host, folder).RunOnceAsync(null, NoContent, new FakeSource(), (_, _) => Task.CompletedTask, default);
+        Assert.Equal(["stop", "remove 8531 folder"], host.Calls);
+        Assert.False(System.IO.Directory.Exists(folder));
+        host.Calls.Clear();
+        await Manager(host, folder).RunOnceAsync(null, NoContent, new FakeSource(), (_, _) => Task.CompletedTask, default);
+        Assert.Empty(host.Calls);
+    }
+
+    [Fact]
+    public async Task Manager_OutsideWindow_NoSync()
+    {
+        var host = new FakeHost();
+        var m = new DistributionPointManager(host, Path.Combine(_root, "state"), _ => Path.Combine(_root, "dp"), () => new TimeOnly(12, 0), () => DateTimeOffset.UnixEpoch);
+        var (src, wanted) = Content(10);
+        DpStateReport? sent = null;
+        await m.RunOnceAsync(S(), _ => Task.FromResult<IReadOnlyList<DpContentItem>>(wanted), src, (r, _) => { sent = r; return Task.CompletedTask; }, default);
+        Assert.Empty(src.Calls);
+        Assert.Empty(sent!.Held);
+        Assert.Null(sent.LastSyncUtc);
+    }
 }

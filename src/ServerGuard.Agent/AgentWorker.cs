@@ -24,6 +24,7 @@ public sealed class AgentWorker : Microsoft.Extensions.Hosting.BackgroundService
     private readonly AppControl.AppControlManager _appControl = new();
     private readonly CredentialProtection.CredentialProtectionManager _credProtect = new();
     private readonly Telemetry.SysmonManager _sysmon = new();
+    private readonly Distribution.DistributionPointManager _dp = new();
     private readonly PerformanceManager _perf = new();
     private readonly Security.Isolation _isolation = new();
     private readonly List<CommandResult> _pendingResults = [];
@@ -155,6 +156,7 @@ public sealed class AgentWorker : Microsoft.Extensions.Hosting.BackgroundService
         _appControl.Tick(client, config.AgentId, secret, stoppingToken); // background, every 5 minutes
         _credProtect.Tick(client, config.AgentId, secret, stoppingToken); // background, every 10 minutes
         _sysmon.Tick(client, config.AgentId, secret, stoppingToken);      // background, every 5 minutes
+        _dp.Tick(client, config.AgentId, secret, stoppingToken);          // background, every 5 minutes (branch distribution point)
         foreach (var cmd in response.Commands)
         {
             AgentLog.Write($"Command {cmd.Type} from {cmd.CreatedBy}");
