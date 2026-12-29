@@ -127,6 +127,24 @@ public sealed class WindowsResetSystem(ServerClient client, Guid agentId, string
 
     public Task<(bool Ok, string Summary)> CopyAsync(IReadOnlyList<CopyItem> items, CancellationToken ct) => UserFolderCopy.RunAsync(items, ct);
 
+    /// <summary>A kit installer from the branch distribution point when the server offers it, else HQ; a busy distribution point is asked
+    /// again (1, 2, 4, 8 minutes...) for up to 30 minutes, then HQ.</summary>
+    private async Task DownloadInstallerAsync(ResetKitInstaller i, string file, CancellationToken ct)
+    {
+        var downloader = new Distribution.SourceDownloader();
+        var waited = TimeSpan.Zero;
+        for (var times = 0; ; times++)
+        {
+            var sources = waited >= TimeSpan.FromMinutes(30) ? null : i.Sources;
+            var outcome = await downloader.DownloadAsync(sources, i.Sha256, file, c => client.DownloadPackageAsync(agentId, secret, i.PackageId, file, c),
+                r => client.ReportDpFallbackAsync(agentId, secret, r, ct), ct);
+            if (outcome != Distribution.SourceOutcome.Busy) return;
+            var wait = ServerGuard.Core.Distribution.DpRules.BusyDelay(times);
+            await Task.Delay(wait, ct);
+            waited += wait;
+        }
+    }
+
     public async Task StageKitAsync(ResetKitManifest m, CancellationToken ct)
     {
         var kit = ResetKitFiles.KitFolder;
@@ -142,7 +160,7 @@ public sealed class WindowsResetSystem(ServerClient client, Guid agentId, string
         foreach (var i in m.Installers)
         {
             var file = Path.Combine(installers, Path.GetFileName(i.FileName));
-            await client.DownloadPackageAsync(agentId, secret, i.PackageId, file, ct);
+            await DownloadInstallerAsync(i, file, ct);
             await using (var s = File.OpenRead(file))
                 if (!Convert.ToHexString(await SHA256.HashDataAsync(s, ct)).Equals(i.Sha256, StringComparison.OrdinalIgnoreCase))
                     throw new IOException($"{i.FileName}: the downloaded file does not match the Software catalog (SHA-256).");

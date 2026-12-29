@@ -29,6 +29,9 @@ public sealed class PackageInstaller(string? dataDir = null)
     private readonly string _dir = dataDir ?? Path.Combine(AgentConfig.DataDirectory, "software");
     private DateTimeOffset _lastCheck = DateTimeOffset.MinValue;
     private Task? _running;
+    private readonly Distribution.SourceDownloader _downloader = new();
+    /// <summary>packageId → when to ask the busy branch distribution point again, and how many times it was busy.</summary>
+    private readonly Dictionary<Guid, (DateTimeOffset Until, int Times)> _busy = [];
 
     private string StateFile => Path.Combine(_dir, "state.json");
 
@@ -65,6 +68,7 @@ public sealed class PackageInstaller(string? dataDir = null)
                 Report(state, reports, p.Id, PackageStates.Installed, null, null);
                 continue;
             }
+            if (_busy.TryGetValue(p.Id, out var busy) && DateTimeOffset.UtcNow < busy.Until) continue; // the branch distribution point was busy
             var today = DateOnly.FromDateTime(DateTime.UtcNow);
             var tries = state.Attempts.TryGetValue(p.Id, out var a) && a.Day == today ? a.Attempts : 0;
             if (tries >= 3) continue; // tried 3 times today: wait for tomorrow (or a new package version)
@@ -72,7 +76,19 @@ public sealed class PackageInstaller(string? dataDir = null)
             Save(state);
 
             await client.ReportSoftwareAsync(agentId, secret, [new PackageStatusReport(p.Id, PackageStates.Installing, null, $"attempt {tries + 1}", DateTimeOffset.UtcNow)], ct);
-            var (ok, exit, message) = await InstallAsync(client, agentId, secret, p, ct);
+            var (ok, exit, message, wasBusy) = await InstallAsync(client, agentId, secret, p, ct);
+            if (wasBusy)
+            {
+                // Not a failed attempt: ask the distribution point again in 1, 2, 4, 8, then every 15 minutes (never HQ for this).
+                state.Attempts[p.Id] = (today, tries);
+                var times = _busy.TryGetValue(p.Id, out var b) ? b.Times : 0;
+                var wait = ServerGuard.Core.Distribution.DpRules.BusyDelay(times);
+                _busy[p.Id] = (DateTimeOffset.UtcNow + wait, times + 1);
+                state.Reported.Remove(p.Id);
+                Report(state, reports, p.Id, PackageStates.Installing, null, $"The branch distribution point is busy; trying again in {wait.TotalMinutes:0} min.");
+                continue;
+            }
+            _busy.Remove(p.Id);
             if (ok && !IsInstalled(p.Detection, MetricsCollector.Software()))
                 (ok, message) = (false, $"Installer finished (exit {exit}) but '{p.Detection.DisplayName}' is not listed in Apps & features: check the package's detection name.");
             AgentLog.Write($"Package {p.Name} {p.Version}: {(ok ? "installed" : "failed")} (exit {exit}) {message}");
@@ -157,7 +173,7 @@ public sealed class PackageInstaller(string? dataDir = null)
             $"/i \"{file}\" /qn /norestart /l*v \"{logFile}\" {p.InstallArgs}".Trim()) { UseShellExecute = false, CreateNoWindow = true }
         : new ProcessStartInfo(file, p.InstallArgs) { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Path.GetDirectoryName(file)! };
 
-    private async Task<(bool Ok, int? Exit, string? Message)> InstallAsync(ServerClient client, Guid agentId, string secret, AgentPackage p, CancellationToken ct)
+    private async Task<(bool Ok, int? Exit, string? Message, bool Busy)> InstallAsync(ServerClient client, Guid agentId, string secret, AgentPackage p, CancellationToken ct)
     {
         var dir = Path.Combine(_dir, "cache", p.Id.ToString("N"));
         Directory.CreateDirectory(dir);
@@ -166,12 +182,15 @@ public sealed class PackageInstaller(string? dataDir = null)
         {
             if (!File.Exists(file) || new FileInfo(file).Length != p.Size || Sha256(file) != p.Sha256)
             {
-                await client.DownloadPackageAsync(agentId, secret, p.Id, file, ct);
+                // The branch distribution point first when the server offers it (agents 1.26+), else HQ.
+                var outcome = await _downloader.DownloadAsync(p.Sources, p.Sha256, file, c => client.DownloadPackageAsync(agentId, secret, p.Id, file, c),
+                    r => client.ReportDpFallbackAsync(agentId, secret, r, ct), ct);
+                if (outcome == Distribution.SourceOutcome.Busy) return (false, null, null, true);
                 var hash = Sha256(file);
                 if (!string.Equals(hash, p.Sha256, StringComparison.OrdinalIgnoreCase))
                 {
                     File.Delete(file);
-                    return (false, null, "Downloaded file does not match the catalogue SHA-256; not run.");
+                    return (false, null, "Downloaded file does not match the catalogue SHA-256; not run.", false);
                 }
             }
             using var proc = Process.Start(Command(p, file, Path.Combine(dir, "install.log"))) ?? throw new InvalidOperationException("Installer did not start.");
@@ -181,16 +200,16 @@ public sealed class PackageInstaller(string? dataDir = null)
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
                 try { proc.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
-                return (false, null, "Installer did not finish within 2 hours (waiting for input? check the silent arguments).");
+                return (false, null, "Installer did not finish within 2 hours (waiting for input? check the silent arguments).", false);
             }
             // 0 = success, 3010 = success, restart required, 1641 = success, restart started.
             var ok = proc.ExitCode is 0 or 3010 or 1641;
             if (ok) { try { File.Delete(file); } catch (IOException) { } }
-            return (ok, proc.ExitCode, proc.ExitCode == 3010 ? "Installed; a restart is required." : ok ? null : $"Installer exit code {proc.ExitCode}.");
+            return (ok, proc.ExitCode, proc.ExitCode == 3010 ? "Installed; a restart is required." : ok ? null : $"Installer exit code {proc.ExitCode}.", false);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or HttpRequestException or InvalidOperationException)
         {
-            return (false, null, ex.Message);
+            return (false, null, ex.Message, false);
         }
     }
 

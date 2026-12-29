@@ -433,4 +433,100 @@ public sealed class DistributionPointAgentTests : IDisposable
         Assert.Empty(sent!.Held);
         Assert.Null(sent.LastSyncUtc);
     }
+
+    // ---------------- branch PCs: DP first, then HQ ----------------
+
+    private sealed class FakeDp(Func<HttpRequestMessage, HttpResponseMessage> answer) : HttpMessageHandler
+    {
+        public List<HttpRequestMessage> Requests { get; } = [];
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            Requests.Add(request);
+            return Task.FromResult(answer(request));
+        }
+    }
+
+    private sealed record Run(SourceOutcome Outcome, bool HqUsed, List<DpFallbackReport> Fallbacks, byte[]? File);
+
+    private async Task<Run> Download(HttpMessageHandler? dp, byte[] content, bool withSource = true)
+    {
+        var sha = Sha(content);
+        var target = Path.Combine(_root, "dl", "file.msi");
+        System.IO.Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+        var hq = false;
+        List<DpFallbackReport> fallbacks = [];
+        var outcome = await new SourceDownloader(dp).DownloadAsync(
+            withSource ? [new PackageSource($"https://192.168.20.11:8531/sg-dp/content/{sha}", "TICKET", "THUMB")] : null, sha, target,
+            async ct => { hq = true; await File.WriteAllBytesAsync(target, content, ct); },
+            r => { fallbacks.Add(r); return Task.CompletedTask; }, default);
+        return new(outcome, hq, fallbacks, File.Exists(target) ? File.ReadAllBytes(target) : null);
+    }
+
+    private static readonly byte[] Body = [1, 2, 3, 4, 5];
+
+    [Fact]
+    public async Task Download_NoSources_UsesHq()
+    {
+        var r = await Download(new FakeDp(_ => throw new InvalidOperationException("not called")), Body, withSource: false);
+        Assert.Equal(SourceOutcome.Hq, r.Outcome);
+        Assert.True(r.HqUsed);
+        Assert.Empty(r.Fallbacks);
+    }
+
+    [Fact]
+    public async Task Download_Dp200_HashOk_NoHq()
+    {
+        var dp = new FakeDp(_ => new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new ByteArrayContent(Body) });
+        var r = await Download(dp, Body);
+        Assert.Equal(SourceOutcome.Dp, r.Outcome);
+        Assert.False(r.HqUsed);
+        Assert.Equal(Body, r.File);
+        Assert.Equal("TICKET", Assert.Single(dp.Requests).Headers.GetValues("X-SG-Ticket").Single());
+    }
+
+    [Fact]
+    public async Task Download_DpHashBad_FallsBackToHq_Reports()
+    {
+        var r = await Download(new FakeDp(_ => new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new ByteArrayContent([9, 9]) }), Body);
+        Assert.Equal(SourceOutcome.Hq, r.Outcome);
+        Assert.True(r.HqUsed);
+        Assert.Equal(Body, r.File);
+        Assert.Contains("SHA-256", Assert.Single(r.Fallbacks).Reason);
+    }
+
+    [Fact]
+    public async Task Download_Dp403_FallsBackToHq()
+    {
+        var r = await Download(new FakeDp(_ => new HttpResponseMessage(System.Net.HttpStatusCode.Forbidden)), Body);
+        Assert.Equal(SourceOutcome.Hq, r.Outcome);
+        Assert.Contains("403", Assert.Single(r.Fallbacks).Reason);
+    }
+
+    [Fact]
+    public async Task Download_DpConnectFails_FallsBackToHq()
+    {
+        var r = await Download(new FakeDp(_ => throw new HttpRequestException("No connection could be made")), Body);
+        Assert.Equal(SourceOutcome.Hq, r.Outcome);
+        Assert.Contains("No connection", Assert.Single(r.Fallbacks).Reason);
+    }
+
+    [Fact]
+    public async Task Download_Dp503_Busy_NoHq()
+    {
+        var r = await Download(new FakeDp(_ => new HttpResponseMessage(System.Net.HttpStatusCode.ServiceUnavailable)), Body);
+        Assert.Equal(SourceOutcome.Busy, r.Outcome);
+        Assert.False(r.HqUsed);
+        Assert.Empty(r.Fallbacks);
+    }
+
+    [Fact]
+    public void Download_WrongThumbprint_FallsBackToHq()
+    {
+        using var rsa = RSA.Create(2048);
+        using var cert = new System.Security.Cryptography.X509Certificates.CertificateRequest("CN=test", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1)
+            .CreateSelfSigned(DateTimeOffset.Now.AddDays(-1), DateTimeOffset.Now.AddDays(1));
+        Assert.True(SourceDownloader.ThumbprintMatches(cert, cert.Thumbprint.ToLowerInvariant()));
+        Assert.False(SourceDownloader.ThumbprintMatches(cert, new string('A', 40)));
+        Assert.False(SourceDownloader.ThumbprintMatches(null, cert.Thumbprint));
+    }
 }
