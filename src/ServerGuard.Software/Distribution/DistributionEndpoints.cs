@@ -17,6 +17,7 @@ public static class DistributionEndpoints
         // ---- admin: one distribution point per branch
         var g = app.MapGroup("/api/distribution-points").RequireAuthorization(Policies.ManageDomain);
         g.MapGet("/", (DistributionPointService dp) => Results.Ok(dp.Status()));
+        g.MapGet("/{branchId:guid}/candidates", (Guid branchId, DistributionPointService dp) => Results.Ok(dp.Candidates(branchId)));
         g.MapPut("/{branchId:guid}", (Guid branchId, DpRequest req, HttpContext ctx, DistributionPointService dp, AgentRegistry agents, IAuditLog audit, CancellationToken ct) =>
             SoftwareModule.Guarded(async () =>
             {

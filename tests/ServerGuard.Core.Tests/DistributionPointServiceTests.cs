@@ -351,4 +351,19 @@ public class DistributionPointServiceTests : DistributionPointFixture
         Clock.Now = Clock.Now.AddHours(1);
         Assert.Equal("off", Assert.Single(Dp.Status()).State);
     }
+
+    [Fact]
+    public async Task Candidates_OnlyBranchAgents_WithDisksAndVersion()
+    {
+        var b = await Branch();
+        Pc("BR1-PC-001");
+        Pc("BR1-PC-002", lanIp: "192.168.20.12", version: "1.25.0");
+        Pc("HQ-PC-001", lanIp: "192.168.1.40");
+        var c = Dp.Candidates(b.Id);
+        Assert.Equal(["BR1-PC-001", "BR1-PC-002"], c.Select(x => x.Machine));
+        Assert.True(c[0].Supported);
+        Assert.False(c[1].Supported);
+        Assert.Equal("192.168.20.11", c[0].Ip);
+        Assert.Equal(["C:", "D:"], c[0].Disks.Select(d => d.Name));
+    }
 }

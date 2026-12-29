@@ -2,9 +2,9 @@ import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import {
-  Alert, Autocomplete, Box, Button, Card, CardContent, Chip, Dialog, DialogActions, DialogContent, DialogTitle, IconButton,
+  Alert, Autocomplete, Box, Button, Card, CardContent, Chip, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, IconButton,
   LinearProgress, MenuItem, Stack, Tab, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, Tabs, TextField,
-  ToggleButton, ToggleButtonGroup, Tooltip, Typography,
+  Switch, ToggleButton, ToggleButtonGroup, Tooltip, Typography,
 } from '@mui/material'
 import DeleteIcon from '@mui/icons-material/DeleteOutline'
 import AddIcon from '@mui/icons-material/Add'
@@ -138,6 +138,10 @@ function Packages() {
     mutationFn: (id: string) => api.del(`/api/software/assignments/${id}`),
     onSuccess: refresh, onError: e => notify(e.message, 'error'),
   })
+  const urgent = useMutation({
+    mutationFn: (p: { id: string; urgent: boolean }) => api.post(`/api/software/packages/${p.id}/urgent`, { urgent: p.urgent }),
+    onSuccess: refresh, onError: e => notify(e.message, 'error'),
+  })
   if (list.isError) return <QueryError error={list.error} />
   if (!list.data) return <LinearProgress />
   return (
@@ -172,6 +176,11 @@ function Packages() {
           <Stack direction="row" spacing={1}>
             <Button size="small" onClick={() => setAssignFor(s.package)}>{t('sc.pkg.assign')}</Button>
             <Button size="small" onClick={() => setStatusFor(s.package)}>{t('sc.pkg.status')}</Button>
+            {s.package.ready && <Tooltip title={t('sc.pkg.urgentHint')}>
+              <FormControlLabel sx={{ mx: 1 }} label={<Typography variant="body2">{t('sc.pkg.urgent')}</Typography>}
+                control={<Switch size="small" checked={!!s.package.urgent} disabled={urgent.isPending}
+                  onChange={e => urgent.mutate({ id: s.package.id, urgent: e.target.checked })} />} />
+            </Tooltip>}
             <Tooltip title={t('common.delete')}><IconButton size="small" onClick={() => setDeleting(s.package)}><DeleteIcon fontSize="small" /></IconButton></Tooltip>
           </Stack>
         </Stack></CardContent></Card>
@@ -349,7 +358,7 @@ function AssignDialog({ pkg, onClose }: { pkg: SoftwarePackage; onClose: () => v
 function StatusDialog({ pkg, onClose }: { pkg: SoftwarePackage; onClose: () => void }) {
   const { t, i18n } = useTranslation()
   const st = useQuery({ queryKey: ['sc-status', pkg.id], queryFn: () => api.get<DeviceSoftwareStatus[]>(`/api/software/status?packageId=${pkg.id}`), refetchInterval: 15000 })
-  const color = (s: string) => s === 'installed' || s === 'removed' ? 'success' : s === 'failed' ? 'error' : 'info'
+  const color = (s: string) => s === 'installed' || s === 'removed' ? 'success' : s === 'failed' ? 'error' : s === 'waiting' ? 'default' : 'info'
   return (
     <Dialog open fullWidth maxWidth="md" onClose={onClose}>
       <DialogTitle>{t('sc.status.title', { name: `${pkg.name} ${pkg.version}` })}</DialogTitle>

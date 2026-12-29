@@ -44,6 +44,9 @@ public static class DpStates
     public const string DoesNotFit = "doesNotFit";
 }
 
+/// <summary>A PC that could become the branch's distribution point (on its network); <see cref="Supported"/> = agent 1.26+.</summary>
+public sealed record DpCandidate(Guid AgentId, string Machine, string? Version, bool Online, string? Ip, IReadOnlyList<DiskMetric> Disks, bool Supported);
+
 public sealed record DpRequest(Guid AgentId, string Drive, int QuotaGb, string WindowStart, string WindowEnd, int SpeedMbit, int Port);
 
 /// <summary>Distribution points per branch: settings, the files each should hold, what it reports, and (for branch PCs) where to
@@ -159,6 +162,15 @@ public sealed class DistributionPointService(
     /// <summary>The agents in the branch (by their reported addresses).</summary>
     internal IReadOnlyList<AgentRecord> BranchAgents(BranchView b) =>
         agents.List().Select(s => agents.Get(s.Id)).OfType<AgentRecord>().Where(a => IpIn(a, b.Subnets) is not null).ToList();
+
+    public IReadOnlyList<DpCandidate> Candidates(Guid branchId)
+    {
+        if (Branch(branchId) is not { } b) return [];
+        var now = clock.GetUtcNow();
+        return [.. BranchAgents(b).OrderBy(a => a.MachineName, StringComparer.OrdinalIgnoreCase).Select(a => new DpCandidate(a.Id, a.MachineName, a.Last?.AgentVersion,
+            a.LastSeenUtc is { } seen && now - seen <= DpRules.SeenWithin, IpIn(a, b.Subnets), a.Last?.Disks ?? [],
+            AgentFeatures.AtLeast(a.Last?.AgentVersion, AgentFeatures.MinDistributionPoint)))];
+    }
 
     /// <summary>Everything the branch's PCs install from the Software Center, plus the reset kit's installers; smallest first.</summary>
     public async Task<IReadOnlyList<DpContentItem>> WantedAsync(Guid branchId, CancellationToken ct)

@@ -13,10 +13,12 @@ import EditIcon from '@mui/icons-material/Edit'
 import DeleteIcon from '@mui/icons-material/DeleteOutline'
 import CheckIcon from '@mui/icons-material/CheckCircle'
 import ErrorIcon from '@mui/icons-material/Error'
+import { DpCell } from './distribution/DistributionPoint'
 import DownloadIcon from '@mui/icons-material/Download'
 import {
   api, vpnDevices, type Branch, type BranchConnection, type BranchRequest, type JoinCommands, type JoinRecord, type VpnDevice, type ZeroTierInfo, type ZtMember,
   type ZtAccountView, type ZtDiscoveredNetwork, type ZtMode, type ZtNetworkStatus, type ZtNetworkView,
+  type DpStatus,
 } from '../api'
 import { ConfirmDialog, CopyField, OuSelect, QueryError, fmtDate, useNotify } from '../components/common'
 import { ResetKitTab } from './resetJoin/ResetJoin'
@@ -49,6 +51,7 @@ function Branches() {
   const qc = useQueryClient()
   const notify = useNotify()
   const branches = useQuery({ queryKey: ['join-branches'], queryFn: () => api.get<Branch[]>('/api/join/branches') })
+  const dps = useQuery({ queryKey: ['dp'], queryFn: () => api.get<DpStatus[]>('/api/distribution-points'), refetchInterval: 60000 })
   const [edit, setEdit] = useState<Branch | 'new' | null>(null)
   const [commands, setCommands] = useState<Branch | null>(null)
   const [del, setDel] = useState<Branch | null>(null)
@@ -66,7 +69,7 @@ function Branches() {
           <Table size="small">
             <TableHead><TableRow>
               <TableCell>{t('join.branch')}</TableCell><TableCell>{t('join.nextName')}</TableCell><TableCell>OU</TableCell>
-              <TableCell>{t('join.network')}</TableCell><TableCell>{t('join.joined')}</TableCell><TableCell />
+              <TableCell>{t('join.network')}</TableCell><TableCell>{t('dp.title')}</TableCell><TableCell>{t('join.joined')}</TableCell><TableCell />
             </TableRow></TableHead>
             <TableBody>
               {(branches.data ?? []).map(b => (
@@ -82,6 +85,7 @@ function Branches() {
                     {b.devices > 0 && <Typography variant="caption" color={b.online > 0 ? 'success.main' : 'error.main'} display="block">
                       {t('join.onlineOf', { online: b.online, total: b.devices })}</Typography>}
                   </TableCell>
+                  <TableCell><DpCell branch={b} dp={dps.data?.find(d => d.branchId === b.id)} /></TableCell>
                   <TableCell>{b.joined}</TableCell>
                   <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
                     <Button size="small" startIcon={<TerminalIcon />} onClick={() => setCommands(b)}>{t('join.howTo')}</Button>
@@ -91,7 +95,7 @@ function Branches() {
                   </TableCell>
                 </TableRow>
               ))}
-              {branches.data?.length === 0 && <TableRow><TableCell colSpan={6} align="center">{t('join.noBranches')}</TableCell></TableRow>}
+              {branches.data?.length === 0 && <TableRow><TableCell colSpan={7} align="center">{t('join.noBranches')}</TableCell></TableRow>}
             </TableBody>
           </Table>
         </TableContainer>

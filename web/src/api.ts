@@ -651,17 +651,31 @@ export interface ResetJob {
   id: string; agentId: string; newAgentId?: string | null; oldName: string; newName: string; branch: string; keepName: boolean; state: ResetJobState
   steps: ResetStep[]; requestedBy: string; requestedUtc: string; resettingUtc?: string | null; doneUtc?: string | null
 }
+export type DpState = 'synced' | 'syncing' | 'off' | 'error' | 'doesNotFit'
+/** A branch's distribution point (agent 1.26+). */
+export interface DpStatus {
+  branchId: string; branch: string; agentId: string; device: string; state: DpState; held: number; wanted: number; bytesUsed: number; wantedBytes: number
+  quotaBytes: number; freeBytes?: number | null; lastSyncUtc?: string | null; seenUtc?: string | null; lastError?: string | null; fallbacks7d: number
+  waiting: string[]; drive: string; quotaGb: number; windowStart: string; windowEnd: string; speedMbit: number; port: number
+}
+export interface DpCandidate {
+  agentId: string; machine: string; version?: string | null; online: boolean; ip?: string | null; disks: { name: string; totalBytes: number; freeBytes: number }[]
+  supported: boolean
+}
+export interface DpRequest { agentId: string; drive: string; quotaGb: number; windowStart: string; windowEnd: string; speedMbit: number; port: number }
 export interface ResetKitSettings { anyDeskPackageId?: string | null; zeroTierPackageId?: string | null }
 
 export interface SoftwarePackage {
   id: string; name: string; version: string; kind: PackageKind; fileName: string; sha256: string; size: number; installArgs: string
   detectName: string; detectMinVersion?: string; uninstallArgs?: string; addedBy: string; addedUtc: string; ready: boolean
+  /** Branch PCs download it from HQ at once instead of waiting for their distribution point. */
+  urgent?: boolean
 }
 export type AssignmentTarget = 'all' | 'ou' | 'computerGroup' | 'userGroup' | 'computers'
 export type PackageAction = 'install' | 'uninstall'
 export interface SoftwareAssignment { id: string; packageId: string; target: AssignmentTarget; action: PackageAction; value?: string; label: string; addedBy: string; addedUtc: string }
 export interface PackageSummary { package: SoftwarePackage; installed: number; installing: number; failed: number; removed: number; assignments: SoftwareAssignment[] }
-export interface DeviceSoftwareStatus { machine: string; packageId: string; state: 'installed' | 'installing' | 'failed' | 'removing' | 'removed'; exitCode?: number; message?: string; at: string }
+export interface DeviceSoftwareStatus { machine: string; packageId: string; state: 'installed' | 'installing' | 'failed' | 'removing' | 'removed' | 'waiting'; exitCode?: number; message?: string; at: string }
 export interface UserFoldersResult { path: string; shareName: string; unc: string }
 
 export interface InventoryRow { name: string; publisher?: string; computers: number; versions: string[]; machines: string[] }
