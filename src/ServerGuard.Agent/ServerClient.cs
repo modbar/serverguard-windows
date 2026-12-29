@@ -118,6 +118,57 @@ public sealed class ServerClient : IDisposable
         await res.Content.CopyToAsync(output, ct);
     }
 
+    /// <summary>Branch distribution point (agent 1.26+): what this PC must do as one; null = it is none (or an older server).</summary>
+    public async Task<ServerGuard.Core.Distribution.DpAgentSettings?> GetDpSettingsAsync(Guid agentId, string secret, CancellationToken ct)
+    {
+        using var msg = AgentRequest(HttpMethod.Get, "api/agent/dp", agentId, secret);
+        using var res = await _http.SendAsync(msg, ct);
+        if (res.StatusCode is System.Net.HttpStatusCode.NoContent or System.Net.HttpStatusCode.NotFound) return null;
+        res.EnsureSuccessStatusCode();
+        return await res.Content.ReadFromJsonAsync<ServerGuard.Core.Distribution.DpAgentSettings>(ct);
+    }
+
+    public async Task<IReadOnlyList<ServerGuard.Core.Distribution.DpContentItem>> GetDpContentsAsync(Guid agentId, string secret, CancellationToken ct)
+    {
+        using var msg = AgentRequest(HttpMethod.Get, "api/agent/dp/contents", agentId, secret);
+        using var res = await _http.SendAsync(msg, ct);
+        res.EnsureSuccessStatusCode();
+        return await res.Content.ReadFromJsonAsync<List<ServerGuard.Core.Distribution.DpContentItem>>(ct) ?? [];
+    }
+
+    /// <summary>Appends one distribution point file from HQ to <paramref name="target"/>, from <paramref name="offset"/> (HTTP Range).</summary>
+    public async Task DownloadDpContentAsync(Guid agentId, string secret, string sha256, string target, long offset,
+        Func<Stream, Stream, CancellationToken, Task> copy, CancellationToken ct)
+    {
+        using var msg = AgentRequest(HttpMethod.Get, $"api/agent/dp/content/{sha256}", agentId, secret);
+        if (offset > 0) msg.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(offset, null);
+        using var dl = new HttpClient(new HttpClientHandler { ServerCertificateCustomValidationCallback = _validate }) { BaseAddress = _http.BaseAddress, Timeout = TimeSpan.FromHours(12) };
+        using var res = await dl.SendAsync(msg, HttpCompletionOption.ResponseHeadersRead, ct);
+        res.EnsureSuccessStatusCode();
+        if (offset > 0 && res.StatusCode != System.Net.HttpStatusCode.PartialContent)
+            throw new InvalidOperationException("HQ did not resume the download; starting it again next pass.");
+        Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+        await using var output = new FileStream(target, offset > 0 ? FileMode.Append : FileMode.Create, FileAccess.Write);
+        await using var input = await res.Content.ReadAsStreamAsync(ct);
+        await copy(input, output, ct);
+    }
+
+    public async Task ReportDpStateAsync(Guid agentId, string secret, ServerGuard.Core.Distribution.DpStateReport report, CancellationToken ct)
+    {
+        using var msg = AgentRequest(HttpMethod.Post, "api/agent/dp/state", agentId, secret);
+        msg.Content = JsonContent.Create(report);
+        using var res = await _http.SendAsync(msg, ct);
+        res.EnsureSuccessStatusCode();
+    }
+
+    public async Task ReportDpFallbackAsync(Guid agentId, string secret, ServerGuard.Core.Distribution.DpFallbackReport report, CancellationToken ct)
+    {
+        using var msg = AgentRequest(HttpMethod.Post, "api/agent/dp/fallback", agentId, secret);
+        msg.Content = JsonContent.Create(report);
+        using var res = await _http.SendAsync(msg, ct);
+        res.EnsureSuccessStatusCode();
+    }
+
     /// <summary>Reset and join: what to stage for the job (agent 1.25+).</summary>
     public async Task<ServerGuard.Core.Join.ResetKitManifest> GetResetKitAsync(Guid agentId, string secret, Guid jobId, CancellationToken ct)
     {
