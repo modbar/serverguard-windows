@@ -176,11 +176,12 @@ public static class SoftwareModule
 
         // ---- agents
         var agent = app.MapGroup("/api/agent/software").AllowAnonymous();
-        agent.MapGet("/", async (HttpContext ctx, AgentRegistry reg, SoftwareCatalog c, string? users, CancellationToken ct) =>
+        agent.MapGet("/", async (HttpContext ctx, AgentRegistry reg, SoftwareCatalog c, Distribution.DistributionPointService dp, string? users, CancellationToken ct) =>
         {
             if (AgentOf(ctx, reg) is not { } a) return Results.Unauthorized();
             var supportsUninstall = PackageRules.VersionAtLeast(a.Last?.AgentVersion, "1.8.0");
-            return Results.Ok(await c.ForComputerAsync(a.MachineName, (users ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries), ct, supportsUninstall));
+            var list = await c.ForComputerAsync(a.MachineName, (users ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries), ct, supportsUninstall);
+            return Results.Ok(dp.ApplySources(a.Id, list)); // branch distribution point first, or wait for it (agents 1.26+)
         });
         agent.MapGet("/{id:guid}/file", (Guid id, HttpContext ctx, AgentRegistry reg, SoftwareCatalog c) =>
         {

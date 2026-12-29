@@ -1,6 +1,7 @@
 using System.Globalization;
 using ServerGuard.Core.Agents;
 using ServerGuard.Core.Directory;
+using ServerGuard.Core.Join;
 using ServerGuard.Core.Distribution;
 using ServerGuard.Core.Software;
 using ServerGuard.Infrastructure.Agents;
@@ -41,6 +42,7 @@ public sealed class DistributionPointService(
     private readonly string _file = JsonFile.PathOf("distribution", "distribution-points.json");
     private readonly Lock _lock = new();
     private readonly Dictionary<Guid, (DateTimeOffset At, IReadOnlyList<DpContentItem> Items)> _wanted = [];
+    private readonly Dictionary<string, IReadOnlyList<Guid>> _waiting = new(StringComparer.OrdinalIgnoreCase);
 
     private List<DistributionPoint> Load() => JsonFile.Load<List<DistributionPoint>>(_file) ?? [];
 
@@ -186,5 +188,75 @@ public sealed class DistributionPointService(
             if (!string.IsNullOrEmpty(r.Thumbprint)) dp.Thumbprint = r.Thumbprint;
             JsonFile.Save(_file, list);
         }
+    }
+
+    // ---------------- where branch PCs download from ----------------
+
+    private sealed record ClientDp(DistributionPoint Dp, string Key, string Host, Guid ClientId, HashSet<string> Held);
+
+    /// <summary>The working distribution point this client may use, or null (then it downloads from HQ as before 1.26).</summary>
+    private ClientDp? WorkingDpFor(AgentRecord? client)
+    {
+        if (client is null || !AgentFeatures.AtLeast(client.Last?.AgentVersion, AgentFeatures.MinDistributionPoint)) return null;
+        var now = clock.GetUtcNow();
+        foreach (var dp in All())
+        {
+            if (dp.AgentId == client.Id || Branch(dp.BranchId) is not { } b) continue;
+            var subnet = b.Subnets.FirstOrDefault(s => IpIn(client, [s]) is not null);
+            if (subnet is null) continue;
+            var server = agents.Get(dp.AgentId);
+            var working = server?.LastSeenUtc is { } seen && now - seen <= DpRules.SeenWithin
+                && AgentFeatures.AtLeast(server.Last?.AgentVersion, AgentFeatures.MinDistributionPoint)
+                && dp.FailedPasses == 0 && dp.State is not null && !string.IsNullOrEmpty(dp.Thumbprint);
+            if (!working || secrets.Unprotect(dp.ProtectedTicketKey) is not { } key) return null;
+            var host = IpIn(server, [subnet]) ?? IpIn(server, b.Subnets);
+            if (host is null) return null;
+            return new(dp, key, host, client.Id, dp.State!.Held.ToHashSet(StringComparer.OrdinalIgnoreCase));
+        }
+        return null;
+    }
+
+    private PackageSource SourceOf(ClientDp c, string sha256) => new(
+        $"https://{c.Host}:{c.Dp.Port}/sg-dp/content/{sha256.ToLowerInvariant()}",
+        DpTickets.Issue(c.Key, c.ClientId, sha256, clock.GetUtcNow() + DpRules.TicketLife), c.Dp.Thumbprint!);
+
+    /// <summary>Software Center packages for a branch PC: the DP first when it holds the file; a non-urgent file it lacks waits for
+    /// its next sync (left out, shown as waiting); urgent ones, removals, and everything when the DP is not working, go to HQ.</summary>
+    public IReadOnlyList<AgentPackage> ApplySources(Guid clientAgentId, IReadOnlyList<AgentPackage> packages)
+    {
+        var client = agents.Get(clientAgentId);
+        var c = WorkingDpFor(client);
+        List<Guid> waiting = [];
+        List<AgentPackage> result = [];
+        if (c is null) result.AddRange(packages);
+        else
+        {
+            var urgent = catalog.Packages().Where(p => p.Urgent).Select(p => p.Id).ToHashSet();
+            foreach (var p in packages)
+            {
+                if (p.Action != PackageActions.Install) result.Add(p);
+                else if (c.Held.Contains(p.Sha256)) result.Add(p with { Sources = [SourceOf(c, p.Sha256)] });
+                else if (urgent.Contains(p.Id)) result.Add(p);
+                else waiting.Add(p.Id);
+            }
+        }
+        if (client is not null)
+            lock (_lock)
+                if (waiting.Count > 0) _waiting[client.MachineName] = waiting;
+                else _waiting.Remove(client.MachineName);
+        return result;
+    }
+
+    /// <summary>The reset kit's installers never wait: the DP when it holds the file, else HQ.</summary>
+    public IReadOnlyList<ResetKitInstaller> ApplySources(Guid clientAgentId, IReadOnlyList<ResetKitInstaller> installers)
+    {
+        if (WorkingDpFor(agents.Get(clientAgentId)) is not { } c) return installers;
+        return [.. installers.Select(i => c.Held.Contains(i.Sha256) ? i with { Sources = [SourceOf(c, i.Sha256)] } : i)];
+    }
+
+    /// <summary>Machine → packages it is waiting for from its distribution point.</summary>
+    public IReadOnlyDictionary<string, IReadOnlyList<Guid>> Waiting()
+    {
+        lock (_lock) return new Dictionary<string, IReadOnlyList<Guid>>(_waiting, StringComparer.OrdinalIgnoreCase);
     }
 }

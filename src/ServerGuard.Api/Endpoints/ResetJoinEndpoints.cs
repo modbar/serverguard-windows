@@ -75,10 +75,15 @@ public static class ResetJoinEndpoints
     public static WebApplication MapResetJoinAgentEndpoints(this WebApplication app)
     {
         var agent = app.MapGroup("/api/agent").AllowAnonymous();
-        agent.MapGet("/reset-kit/{jobId:guid}", (Guid jobId, HttpContext ctx, AgentRegistry reg, ResetJoinService resets, IConfiguration config) =>
+        agent.MapGet("/reset-kit/{jobId:guid}", (Guid jobId, HttpContext ctx, AgentRegistry reg, ResetJoinService resets, IConfiguration config,
+            ServerGuard.Software.Distribution.DistributionPointService dp) =>
         {
             if (AgentOf(ctx, reg) is not { } a) return Results.Unauthorized();
-            try { return Results.Ok(resets.Kit(a.Id, jobId, $"https://{ctx.Request.Host}", config["ServerGuard:Https:Thumbprint"])); }
+            try
+            {
+                var kit = resets.Kit(a.Id, jobId, $"https://{ctx.Request.Host}", config["ServerGuard:Https:Thumbprint"]);
+                return Results.Ok(kit with { Installers = dp.ApplySources(a.Id, kit.Installers) }); // the branch DP first when it has them
+            }
             catch (KeyNotFoundException) { return Results.NotFound(); }
         });
         agent.MapPost("/reset-step", (ResetStepReport r, HttpContext ctx, AgentRegistry reg, ResetJoinService resets) =>

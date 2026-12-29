@@ -24,6 +24,8 @@ public sealed class SoftwarePackage
     public string? DetectMinVersion { get; set; }
     public string AddedBy { get; set; } = "";
     public DateTimeOffset AddedUtc { get; set; }
+    /// <summary>Branch PCs download it from HQ at once instead of waiting for their distribution point's next sync.</summary>
+    public bool Urgent { get; set; }
     public bool Ready => Sha256.Length == 64 && Size > 0;
 }
 
@@ -196,6 +198,18 @@ public sealed class SoftwareCatalog(IPowerShellExecutor ps, DirectoryService dir
         }
         try { Directory.Delete(Path.Combine(StoreDirectory, id.ToString("N")), true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
         return true;
+    }
+
+    public Task<SoftwarePackage> SetUrgentAsync(Guid id, bool urgent)
+    {
+        lock (_gate)
+        {
+            var list = Packages().ToList();
+            var p = list.FirstOrDefault(x => x.Id == id) ?? throw new KeyNotFoundException("Package not found.");
+            p.Urgent = urgent;
+            JsonFile.Save(_packagesFile, list);
+            return Task.FromResult(p);
+        }
     }
 
     public Assignment Assign(NewAssignment req, string by)
