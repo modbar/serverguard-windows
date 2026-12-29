@@ -147,6 +147,8 @@ public static class AgentFeatures
 {
     public const string MinThreatResponse = "1.21.0";
     public const string MinResetJoin = "1.25.0";
+    /// <summary>Branch distribution point: serving files to the branch, and downloading from it.</summary>
+    public const string MinDistributionPoint = "1.26.0";
 
     private static readonly HashSet<string> ThreatResponse = [AgentCommandTypes.RemoveThreats, AgentCommandTypes.Isolate, AgentCommandTypes.Unisolate];
     private static readonly HashSet<string> ResetJoin = [AgentCommandTypes.ResetAndJoin, AgentCommandTypes.RetryJoin];

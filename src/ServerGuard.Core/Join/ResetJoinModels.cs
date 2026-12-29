@@ -34,7 +34,8 @@ public sealed record ResetStartRequest(Guid BranchId, string ConfirmName, bool N
 public sealed record ResetStepReport(Guid JobId, string State, bool Ok, string? Detail);
 
 /// <param name="Role">"anydesk" or "zerotier".</param>
-public sealed record ResetKitInstaller(string Role, Guid PackageId, string FileName, string Sha256, string Kind, string InstallArgs);
+public sealed record ResetKitInstaller(string Role, Guid PackageId, string FileName, string Sha256, string Kind, string InstallArgs,
+    IReadOnlyList<ServerGuard.Core.Distribution.PackageSource>? Sources = null);
 
 /// <summary>What the agent stages in C:\Recovery\OEM\ServerGuard. <paramref name="JoinToken"/> works only for this job's join.</summary>
 public sealed record ResetKitManifest(

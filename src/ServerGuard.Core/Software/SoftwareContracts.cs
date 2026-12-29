@@ -7,10 +7,12 @@ namespace ServerGuard.Core.Software;
 public sealed record PackageDetection(string DisplayName, string? MinVersion = null);
 
 /// <summary>A package this computer must have. The agent downloads it from ServerGuard and checks the SHA-256 before running it.</summary>
-/// <remarks><see cref="Action"/> "uninstall": remove the program (only sent to agents 1.8.0+, which understand it).</remarks>
+/// <remarks><see cref="Action"/> "uninstall": remove the program (only sent to agents 1.8.0+, which understand it).
+/// <see cref="Sources"/>: the branch distribution point to try before HQ (agents 1.26.0+).</remarks>
 public sealed record AgentPackage(
     Guid Id, string Name, string Version, string Kind, string FileName, string Sha256, long Size, string InstallArgs, PackageDetection Detection,
-    string Action = PackageActions.Install, string? UninstallArgs = null);
+    string Action = PackageActions.Install, string? UninstallArgs = null,
+    IReadOnlyList<ServerGuard.Core.Distribution.PackageSource>? Sources = null);
 
 public static class PackageActions
 {
