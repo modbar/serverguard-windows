@@ -322,6 +322,11 @@ const en = {
     confirmClose: 'Close this case? Its folders are no longer offered for restore.',
     disconnected: 'Sessions closed.', closed: 'Case closed.',
   },
+  instCode: {
+    get: 'Install code', hint: 'For a technician at this PC: right-click an .exe or .msi → Install with ServerGuard, then type the code.',
+    title: 'Install code for {{machine}}', left: 'Valid for {{m}}:{{s}}', expired: 'This code expired: get a new one.',
+    only: 'Works on {{machine}} only, for 15 minutes. A new code cancels this one.',
+  },
   agents: {
     tab: 'Monitored devices (agent)', tabAd: 'Computers in AD', addDevices: 'Add devices', none: 'No agents yet. Click "Add devices" to install the ServerGuard agent on PCs and servers.',
     quiet: {
@@ -1934,6 +1939,11 @@ const ar: typeof en = {
     confirmDisconnect: 'تقفل كل جلسات {{who}} ({{ips}}) على الـ Shares في السيرفر ده؟ يقدر يتصل تاني لو مش معزول.',
     confirmClose: 'تقفل الحالة دي؟ فولدراتها مش هتظهر للاسترجاع تاني.',
     disconnected: 'الجلسات اتقفلت.', closed: 'الحالة اتقفلت.',
+  },
+  instCode: {
+    get: 'كود تثبيت', hint: 'للفنّي على الجهاز ده: كليك يمين على ملف ‎.exe أو ‎.msi ← تثبيت عن طريق ServerGuard، واكتب الكود.',
+    title: 'كود التثبيت لـ {{machine}}', left: 'صالح لمدة {{m}}:{{s}}', expired: 'الكود ده انتهى: اطلب كود جديد.',
+    only: 'شغّال على {{machine}} بس، لمدة 15 دقيقة. أي كود جديد بيلغي ده.',
   },
   agents: {
     tab: 'الأجهزة المراقبة (الوكيل)', tabAd: 'الأجهزة في AD', addDevices: 'إضافة أجهزة', none: 'لا توجد أجهزة مراقبة بعد. اضغط "إضافة أجهزة" لتثبيت وكيل ServerGuard على الأجهزة والسيرفرات.',

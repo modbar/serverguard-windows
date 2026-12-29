@@ -54,6 +54,9 @@ export const api = {
 /** Builds `/api/...?id=<encoded>` for directory objects addressed by sAMAccountName or DN. */
 export const withId = (url: string, id: string) => `${url}?id=${encodeURIComponent(id)}`
 
+/** A technician install code for one device (15 minutes; the agent's "Install with ServerGuard" window takes it). */
+export interface InstallCodeIssued { machine: string; code: string; expiresUtc: string }
+
 export interface Me {
   user: string
   roles: string[]

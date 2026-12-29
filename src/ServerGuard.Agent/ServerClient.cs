@@ -195,6 +195,35 @@ public sealed class ServerClient : IDisposable
         res.EnsureSuccessStatusCode();
     }
 
+    // ---- technician install codes (a failure to reach the server is "unreachable", never an exception)
+
+    private async Task<T?> InstallCallAsync<T>(string path, Guid agentId, string secret, object body, CancellationToken ct) where T : class
+    {
+        try
+        {
+            using var msg = AgentRequest(HttpMethod.Post, "api/agent/install-codes/" + path, agentId, secret);
+            msg.Content = JsonContent.Create(body);
+            using var res = await _http.SendAsync(msg, ct);
+            if (!res.IsSuccessStatusCode) return null;
+            return typeof(T) == typeof(object) ? (T)new object() : await res.Content.ReadFromJsonAsync<T>(ct);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException && !ct.IsCancellationRequested) { return null; }
+    }
+
+    public async Task<ServerGuard.Core.Software.InstallRedeemResponse> RedeemInstallAsync(Guid agentId, string secret, ServerGuard.Core.Software.InstallRedeemRequest r, CancellationToken ct) =>
+        await InstallCallAsync<ServerGuard.Core.Software.InstallRedeemResponse>("redeem", agentId, secret, r, ct)
+        ?? new(false, ServerGuard.Core.Software.InstallReasons.Unreachable, null);
+
+    public async Task<ServerGuard.Core.Software.InstallOverrideResponse> RequestOverrideAsync(Guid agentId, string secret, ServerGuard.Core.Software.InstallOverrideRequest r, CancellationToken ct) =>
+        await InstallCallAsync<ServerGuard.Core.Software.InstallOverrideResponse>("override", agentId, secret, r, ct)
+        ?? new(false, ServerGuard.Core.Software.InstallReasons.Unreachable);
+
+    public Task RevokeInstallAsync(Guid agentId, string secret, ServerGuard.Core.Software.InstallRevokeRequest r, CancellationToken ct) =>
+        InstallCallAsync<object>("revoke", agentId, secret, r, ct);
+
+    public Task ReportInstallAsync(Guid agentId, string secret, ServerGuard.Core.Software.InstallResultReport r, CancellationToken ct) =>
+        InstallCallAsync<object>("result", agentId, secret, r, ct);
+
     /// <summary>Sysmon orders (Telemetry module; an older server returns 404 = nothing to do).</summary>
     public async Task<ServerGuard.Core.Telemetry.AgentSysmonOrders?> GetSysmonOrdersAsync(Guid agentId, string secret, CancellationToken ct)
     {

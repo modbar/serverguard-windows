@@ -6,6 +6,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using ServerGuard.Core.Auditing;
 using ServerGuard.Core.Security;
+using ServerGuard.Core.Software;
 using ServerGuard.Governance;
 using ServerGuard.Governance.Approvals;
 using ServerGuard.Governance.Privileged;
@@ -36,7 +37,9 @@ public static class ChatApprovalsModule
                 var e = p.Elevations().FirstOrDefault(x => x.ApprovalId == a.Id) ?? throw new KeyNotFoundException("Request not found.");
                 await p.DecideAsync(e.Id, approve, user, roles, note, ct);
             },
-            sp.GetRequiredService<AlertService>(), sp.GetRequiredService<IThreatActions>()));
+            sp.GetRequiredService<AlertService>(), sp.GetRequiredService<IThreatActions>(),
+            () => sp.GetService<IInstallCodeChat>()));
+        services.AddSingleton<IChatMessenger>(sp => sp.GetRequiredService<ChatApprovalService>());
         services.AddHostedService<ChatApprovalWorker>();
         return services;
     }

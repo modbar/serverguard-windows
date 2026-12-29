@@ -15,7 +15,7 @@ import TuneIcon from '@mui/icons-material/Tune'
 import BlockIcon from '@mui/icons-material/Block'
 import { Area, AreaChart, ResponsiveContainer, Tooltip as ChartTooltip, XAxis, YAxis } from 'recharts'
 import type { Me } from '../api'
-import { api, formatBytes, type AgentDetail, type AgentSummary, type IsolationState, type DefenderStatus, type PerformancePolicy, type ProcessMetric, type CommandView, type Enrollment } from '../api'
+import { api, formatBytes, type AgentDetail, type AgentSummary, type IsolationState, type DefenderStatus, type PerformancePolicy, type ProcessMetric, type CommandView, type Enrollment, type InstallCodeIssued } from '../api'
 import { can } from '../perm'
 import { ConfirmDialog, CopyField, fmtDate, useNotify } from '../components/common'
 import { RemoteConnect } from './RemoteSupport'
@@ -242,6 +242,7 @@ function AgentDialog({ id, manage, activity, onClose }: { id: string; manage: bo
                 </Grid>
                 {s && <ThreatResponse s={s} manage={manage} />}
                 {s && <QuietAlerts s={s} manage={manage} />}
+                {s && <InstallCode s={s} />}
                 <PerformancePanel d={d} manage={manage} onClose={setCloseProg} />
               </Stack>
             )}
@@ -481,6 +482,45 @@ function QuietAlerts({ s, manage }: { s: AgentSummary; manage: boolean }) {
         <Button key={m} size="small" variant="outlined" disabled={set.isPending} onClick={() => set.mutate(m)}>{t(`agents.quiet.h${m}`)}</Button>
       ))}
       <Typography variant="caption" color="text.secondary">{t('agents.quiet.hint')}</Typography>
+    </Box>
+  )
+}
+
+/** A one-time code a technician types in "Install with ServerGuard" on this PC (the server decides who may get one). */
+function InstallCode({ s }: { s: AgentSummary }) {
+  const { t } = useTranslation()
+  const [code, setCode] = useState<InstallCodeIssued | null>(null)
+  const [now, setNow] = useState(() => Date.now())
+  const notify = useNotify()
+  const get = useMutation({
+    mutationFn: () => api.post<InstallCodeIssued>(`/api/install-codes/${s.id}`),
+    onSuccess: setCode,
+    onError: e => notify(e.message, 'error'),
+  })
+  useEffect(() => {
+    if (!code) return
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [code])
+  const left = code ? Math.max(0, Math.floor((new Date(code.expiresUtc).getTime() - now) / 1000)) : 0
+  const shown = code ? `${code.code.slice(0, 3)} ${code.code.slice(3)}` : ''
+  return (
+    <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', alignItems: 'center' }}>
+      <Button size="small" variant="outlined" startIcon={<KeyIcon />} disabled={get.isPending} onClick={() => get.mutate()}>{t('instCode.get')}</Button>
+      <Typography variant="caption" color="text.secondary">{t('instCode.hint')}</Typography>
+      {code && (
+        <Dialog open onClose={() => setCode(null)} maxWidth="xs" fullWidth>
+          <DialogTitle>{t('instCode.title', { machine: code.machine })}</DialogTitle>
+          <DialogContent>
+            <Typography sx={{ fontFamily: 'monospace', fontSize: 40, textAlign: 'center', direction: 'ltr', letterSpacing: 4 }}>{left > 0 ? shown : '—'}</Typography>
+            <Typography align="center" color={left > 0 ? 'text.secondary' : 'error'}>
+              {left > 0 ? t('instCode.left', { m: Math.floor(left / 60), s: String(left % 60).padStart(2, '0') }) : t('instCode.expired')}
+            </Typography>
+            <Alert severity="info" sx={{ mt: 2 }}>{t('instCode.only', { machine: code.machine })}</Alert>
+          </DialogContent>
+          <DialogActions><Button onClick={() => setCode(null)}>{t('common.close')}</Button></DialogActions>
+        </Dialog>
+      )}
     </Box>
   )
 }

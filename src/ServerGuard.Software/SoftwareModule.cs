@@ -28,11 +28,18 @@ public static class SoftwareModule
         services.AddSingleton<AgentRollout>();
         services.AddSingleton<UserFolders>();
         services.AddSingleton<SoftwareInventory>();
+        services.AddSingleton(sp => new InstallCodeService(
+            sp.GetRequiredService<AgentRegistry>(), sp.GetRequiredService<IAuditLog>(), sp.GetRequiredService<AlertService>(),
+            sp.GetRequiredService<TimeProvider>(),
+            async ct => [.. (await sp.GetRequiredService<DomainService>().GetDomainInfoAsync(ct)).DomainControllers.Select(d => d.HostName)]));
+        services.AddSingleton<IInstallCodeChat>(sp => sp.GetRequiredService<InstallCodeService>());
         return services;
     }
 
     private static string Actor(HttpContext c) => c.User.Identity?.Name ?? "?";
     private static string? Ip(HttpContext c) => c.Connection.RemoteIpAddress?.ToString();
+    /// <summary>ServerGuard roles of the signed-in user (claim GovernanceModule.RoleClaim).</summary>
+    private static string[] Roles(HttpContext c) => [.. c.User.FindAll("sg:role").Select(x => x.Value).Distinct()];
 
     /// <summary>The address domain computers use for the agent: this server's DNS name on the HTTPS port Kestrel listens on.</summary>
     private static string ServerUrl(HttpContext ctx)
@@ -180,6 +187,46 @@ public static class SoftwareModule
             if (AgentOf(ctx, reg) is not { } a) return Results.Unauthorized();
             c.Report(a.MachineName, reports);
             AlertOnFailures(c, alerts, a.MachineName, reports);
+            return Results.Ok();
+        });
+
+        // ---- technician install codes: the technician gets a code (here or from Telegram), the agent checks it
+        app.MapPost("/api/install-codes/{agentId:guid}", (Guid agentId, HttpContext ctx, InstallCodeService codes, CancellationToken ct) => Guarded(async () =>
+        {
+            try { return Results.Ok(await codes.IssueAsync(Actor(ctx), Roles(ctx), agentId, "web", ct)); }
+            catch (UnauthorizedAccessException ex) { return Results.Json(new { error = ex.Message }, statusCode: StatusCodes.Status403Forbidden); }
+            catch (InvalidOperationException ex) { return Results.Json(new { error = ex.Message }, statusCode: StatusCodes.Status429TooManyRequests); }
+        })).RequireAuthorization(Policies.ViewDashboard);
+
+        var inst = app.MapGroup("/api/agent/install-codes").AllowAnonymous();
+        inst.MapPost("/redeem", async (InstallRedeemRequest req, HttpContext ctx, AgentRegistry reg, InstallCodeService codes, CancellationToken ct) =>
+            AgentOf(ctx, reg) is { } a ? Results.Ok(await codes.RedeemAsync(a, req, ct)) : Results.Unauthorized());
+        inst.MapPost("/revoke", async (InstallRevokeRequest req, HttpContext ctx, AgentRegistry reg, InstallCodeService codes, CancellationToken ct) =>
+        {
+            if (AgentOf(ctx, reg) is not { } a) return Results.Unauthorized();
+            await codes.RevokeAsync(a, req.Code, ct);
+            return Results.Ok();
+        });
+        inst.MapPost("/override", async (InstallOverrideRequest req, HttpContext ctx, AgentRegistry reg, InstallCodeService codes, CancellationToken ct) =>
+        {
+            if (AgentOf(ctx, reg) is not { } a) return Results.Unauthorized();
+            if (ctx.RequestServices.GetService<IChatMessenger>() is not { } chat) return Results.Ok(new InstallOverrideResponse(false, InstallReasons.NoTelegram));
+            var (res, pin, owner) = await codes.RequestOverrideAsync(a, req, ct);
+            if (!res.Ok || pin is null || owner is null) return Results.Ok(res);
+            var shown = InstallRules.Display(pin);
+            var sent = await chat.MessageUserAsync(owner,
+                $"⚠ تخطّي الأنتي فيروس لـ {req.FileName} على {a.MachineName}؟\nالتهديد: {req.Threat}\nPIN: {shown} (5 دقايق)\n" +
+                $"⚠ Override antivirus for {req.FileName} on {a.MachineName}? Threat: {req.Threat}. PIN: {shown} (5 min)", ct);
+            if (!sent) return Results.Ok(new InstallOverrideResponse(false, InstallReasons.NoTelegram));
+            await chat.MessageRoleAsync(ServerGuard.Core.Security.Roles.SuperAdmin,
+                $"ℹ {owner} طلب تخطّي الأنتي فيروس لـ {req.FileName} على {a.MachineName} ({req.Threat}). / " +
+                $"{owner} asked to override antivirus for {req.FileName} on {a.MachineName} ({req.Threat}).", owner, ct);
+            return Results.Ok(res);
+        });
+        inst.MapPost("/result", async (InstallResultReport req, HttpContext ctx, AgentRegistry reg, InstallCodeService codes, CancellationToken ct) =>
+        {
+            if (AgentOf(ctx, reg) is not { } a) return Results.Unauthorized();
+            await codes.ReportAsync(a, req, ct);
             return Results.Ok();
         });
         return app;

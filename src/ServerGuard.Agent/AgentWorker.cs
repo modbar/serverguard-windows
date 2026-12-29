@@ -49,6 +49,26 @@ public sealed class AgentWorker : Microsoft.Extensions.Hosting.BackgroundService
         AgentLog.Write($"Agent {AgentInfo.Version} started, reporting to {config.ServerUrl}");
         var client = new ServerClient(config.ServerUrl, config.ServerThumbprint);
         var secret = config.Secret;
+        // Technician installs: right-click menu, local pipe, and removal of anything a crash left behind.
+        var installs = new ServerGuard.Agent.Install.InstallBroker(AgentConfig.DataDirectory, () => (client, config.AgentId, secret));
+        ServerGuard.Agent.Install.InstallVerb.Register();
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                installs.PrepareRoot(); // before the pipe listens: no user-made folder is ever used
+                await installs.CleanupAsync(atStart: true, stoppingToken);
+                var pipe = new ServerGuard.Agent.Install.InstallPipe(installs).RunAsync(stoppingToken);
+                while (!stoppingToken.IsCancellationRequested)
+                {
+                    await Task.Delay(TimeSpan.FromHours(1), stoppingToken);
+                    await installs.CleanupAsync(atStart: false, stoppingToken);
+                }
+                await pipe;
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException) { AgentLog.Write($"Technician installs: {ex.Message}"); }
+        }, CancellationToken.None);
         var delay = TimeSpan.FromSeconds(Math.Clamp(config.IntervalSeconds, 15, 3600));
         var failures = 0;
         var lastSuccess = DateTimeOffset.UtcNow;

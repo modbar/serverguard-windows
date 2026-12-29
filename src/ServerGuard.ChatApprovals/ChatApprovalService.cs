@@ -5,6 +5,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using ServerGuard.Core.Auditing;
 using ServerGuard.Core.Security;
+using ServerGuard.Core.Software;
 using ServerGuard.Governance.Approvals;
 using ServerGuard.Infrastructure.Monitoring;
 using ServerGuard.Infrastructure.Storage;
@@ -45,7 +46,7 @@ public sealed class ChatApprovalService(
     ApprovalService approvals, Notifier notifier, SecretBox secrets, IMfaStore mfa, IAuditLog audit,
     ITelegramApi telegram, ITeamsApi teams, TimeProvider clock, ILogger<ChatApprovalService> logger,
     Func<Approval, bool, string, IReadOnlyList<string>, string?, CancellationToken, Task>? decideElevation = null,
-    AlertService? alerts = null, IThreatActions? threats = null)
+    AlertService? alerts = null, IThreatActions? threats = null, Func<IInstallCodeChat?>? installCodes = null) : IChatMessenger
 {
     public const string Masked = "********";
     private const int MaxCodeFailures = 5;
@@ -410,6 +411,17 @@ public sealed class ChatApprovalService(
         if (u.ChatType != "private" || u.Text is not { } raw) return;
         var text = raw.Trim();
         if (text.StartsWith("/start", StringComparison.OrdinalIgnoreCase)) text = text[6..].Trim();
+        if ((text.Equals("/install", StringComparison.OrdinalIgnoreCase) || text.StartsWith("/install ", StringComparison.OrdinalIgnoreCase))
+            && installCodes?.Invoke() is { } codes)
+        {
+            string reply;
+            if (link is null || !Active(link, s)) reply = link is null ? "This Telegram account is not linked to ServerGuard." : "Your link expired: open ServerGuard once to renew it.";
+            else if (clock.GetUtcNow() - link.RefreshedUtc > ThreatRolesWindow)
+                reply = "Open ServerGuard once (your roles are more than 7 days old), then try again. / افتح ServerGuard مرة الأول.";
+            else reply = await codes.ChatReplyAsync(link.User, link.Roles, text[8..].Trim(), ct);
+            await telegram.SendAsync(token, from.Id, reply, null, ct);
+            return;
+        }
         if (text.Equals("/unlink", StringComparison.OrdinalIgnoreCase))
         {
             if (link is not null) await UnlinkAsync(link.User, ct);
@@ -744,6 +756,32 @@ public sealed class ChatApprovalService(
         finally { _gate.Release(); }
         if (result.FollowUp is { Count: > 0 } follow)
             await telegram.SendAsync(token, link.TelegramId, result.Text, [[.. follow.Select(b => new TgButton(b.Text, Data: $"t:{b.Code}:{cardId:N}"))]], ct);
+    }
+
+    // ---------------- messages to people (install-code PINs and notices) ----------------
+
+    public async Task<bool> MessageUserAsync(string user, string text, CancellationToken ct)
+    {
+        var s = Settings();
+        if (!s.Telegram || BotToken() is not { } token) return false;
+        var link = Links().FirstOrDefault(l => ApprovalService.SameUser(l.User, user) && Active(l, s));
+        if (link is null) return false;
+        try { await telegram.SendAsync(token, link.TelegramId, text, null, ct); return true; }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException) { logger.LogWarning(ex, "Telegram message to {User} failed", user); return false; }
+    }
+
+    public async Task<int> MessageRoleAsync(string role, string text, string? exceptUser, CancellationToken ct)
+    {
+        var s = Settings();
+        if (!s.Telegram || BotToken() is not { } token) return 0;
+        var sent = 0;
+        foreach (var l in Links().Where(l => Active(l, s) && l.Roles.Contains(role, StringComparer.OrdinalIgnoreCase)
+                     && (exceptUser is null || !ApprovalService.SameUser(l.User, exceptUser))))
+        {
+            try { await telegram.SendAsync(token, l.TelegramId, text, null, ct); sent++; }
+            catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException) { logger.LogWarning(ex, "Telegram message to {User} failed", l.User); }
+        }
+        return sent;
     }
 
     /// <summary>Sends a test card to Teams and a test message to the signed-in user's Telegram.</summary>

@@ -20,6 +20,7 @@ switch (cmd)
     case "version" or "--version": Console.WriteLine($"ServerGuard Agent {AgentInfo.Version}"); return 0;
     case "selftest": return SelfTest();
     case "unisolate": return await UnisolateAsync();
+    case "install-ui": return ServerGuard.Agent.Install.InstallDialog.Run(args);
     case "help" or "--help" or "-h" or "/?":
         Console.WriteLine("""
             ServerGuard Agent
@@ -129,6 +130,7 @@ int Uninstall()
     if (!IsAdmin()) return Fail("Run as Administrator.");
     Sc("stop", ServiceName);
     Sc("delete", ServiceName);
+    ServerGuard.Agent.Install.InstallVerb.Unregister();
     try { Directory.Delete(AgentConfig.DataDirectory, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
     Console.WriteLine("Service removed. Delete the agent from the ServerGuard Devices page as well.");
     return 0;
