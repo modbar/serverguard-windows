@@ -295,6 +295,17 @@ public sealed class DistributionPointService(
         return null;
     }
 
+    /// <summary>The branch a PC is in, by its reported LAN addresses.</summary>
+    public BranchView? BranchOf(AgentRecord? a) => a is null ? null : join.Branches().FirstOrDefault(b => IpIn(a, b.Subnets) is not null);
+
+    /// <summary>A branch backup store on the client's working DP: the set's folder there and a ticket for it (rw for the owner's
+    /// nightly run, ro for a restore). Null when the DP is not working.</summary>
+    public Core.Backup.BackupStoreRef? DpBackupStore(AgentRecord? client, Guid setId, bool write) =>
+        WorkingDpFor(client) is not { } c ? null : new(Core.Backup.BackupStoreKinds.Dp,
+            $"https://{c.Host}:{c.Dp.Port}/sg-dp/backup/{setId:N}/",
+            DpTickets.Issue(c.Key, c.ClientId, Core.Backup.BranchBackupRules.Scope(setId, write), clock.GetUtcNow() + Core.Backup.BranchBackupRules.TicketLife),
+            c.Dp.Thumbprint);
+
     private PackageSource SourceOf(ClientDp c, string sha256) => new(
         $"https://{c.Host}:{c.Dp.Port}/sg-dp/content/{sha256.ToLowerInvariant()}",
         DpTickets.Issue(c.Key, c.ClientId, sha256, clock.GetUtcNow() + DpRules.TicketLife), c.Dp.Thumbprint!);

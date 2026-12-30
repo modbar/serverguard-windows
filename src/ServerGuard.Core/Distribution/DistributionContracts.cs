@@ -22,6 +22,9 @@ public static class DpContentKinds
 public sealed record DpStateReport(
     IReadOnlyList<string> Held, long BytesUsed, long FreeBytes, DateTimeOffset? LastSyncUtc, string? LastError, string? Thumbprint);
 
+/// <summary>What the distribution point holds of one branch backup set.</summary>
+public sealed record DpBackupSetState(Guid SetId, int Snapshots, long Bytes);
+
 /// <summary>A branch PC could not use the distribution point and went to HQ.</summary>
 public sealed record DpFallbackReport(string Sha256, string Reason);
 
