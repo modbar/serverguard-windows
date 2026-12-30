@@ -139,7 +139,9 @@ function ResetDialog({ s, disks, onClose, onStarted }: { s: AgentSummary; disks:
             <Typography variant="body2">3. {t('resetJoin.step3')}</Typography>
             <Typography variant="body2">4. {t('resetJoin.step4')} {member ? t('resetJoin.nameKeep', { name: s.machineName }) : t('resetJoin.nameNew')}</Typography>
           </Box>
-          {!drive && <FormControlLabel control={<Checkbox checked={noDrive} onChange={e => setNoDrive(e.target.checked)} />} label={t('resetJoin.noDrive')} />}
+          {/* Shown with a drive too: the agent may still refuse it (a USB disk, locked or too full), and then this is the way on. */}
+          <FormControlLabel control={<Checkbox checked={noDrive} onChange={e => setNoDrive(e.target.checked)} />}
+            label={drive ? t('resetJoin.noDriveIfNone', { drive }) : t('resetJoin.noDrive')} />
           <RestoreAfterCheckbox own={own} checked={restore} onChange={setRestoreAfter} />
           <TextField size="small" label={t('resetJoin.confirm', { machine: s.machineName })} value={typed} onChange={e => setTyped(e.target.value)}
             slotProps={{ htmlInput: { dir: 'ltr', autoComplete: 'off' } }} />

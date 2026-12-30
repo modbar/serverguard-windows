@@ -15,6 +15,9 @@ public interface IResetKitPackages
     ResetKitInstaller? Find(Guid packageId, string role);
 }
 
+/// <summary>The device already has an open reset job (HTTP 409); any other failure to start is not a conflict.</summary>
+public sealed class ResetInProgressException() : InvalidOperationException("A reset is already in progress for this device.");
+
 public sealed record ResetStep(string State, bool Ok, string? Detail, DateTimeOffset At);
 
 public sealed class ResetJob
@@ -150,7 +153,7 @@ public sealed class ResetJoinService(
 
         lock (_lock)
             if (Load().Any(j => j.AgentId == agentId && ResetJobStates.IsOpen(j.State)))
-                throw new InvalidOperationException("A reset is already in progress for this device.");
+                throw new ResetInProgressException();
 
         var info = await domainInfo(ct);
         var keep = last.Domain is { Length: > 0 } d
@@ -170,7 +173,7 @@ public sealed class ResetJoinService(
         {
             var jobs = Load();
             if (jobs.Any(j => j.AgentId == agentId && ResetJobStates.IsOpen(j.State)))
-                throw new InvalidOperationException("A reset is already in progress for this device.");
+                throw new ResetInProgressException();
             jobs.Add(job);
             Save(jobs);
         }
@@ -259,6 +262,13 @@ public sealed class ResetJoinService(
                 return true;
             }
             var current = ResetJobStates.Rank(j.State);
+            // Coming back, joining and completing are what the server sees itself: an agent's report of them is kept as a step only.
+            if (rank >= ResetJobStates.Rank(ResetJobStates.AgentBack))
+            {
+                j.Steps.Add(new ResetStep(r.State, true, detail, clock.GetUtcNow()));
+                Save(jobs);
+                return true;
+            }
             if (rank < current) return r.State is not (ResetJobStates.Resetting or ResetJobStates.Installing);
             if (rank == current) { j.Steps.Add(new ResetStep(r.State, true, detail, clock.GetUtcNow())); Save(jobs); return true; }
             Advance(j, r.State, detail);
@@ -368,6 +378,9 @@ public sealed class ResetJoinService(
                     && !dom.Equals(j.NewName, StringComparison.OrdinalIgnoreCase))
                 {
                     Advance(j, ResetJobStates.Completed, $"joined, agent reporting as {back.MachineName}");
+                    // The agent before the reset is gone for good: its record would only raise offline alerts once its quiet ends.
+                    if (back.Id != j.AgentId && agents.Remove(j.AgentId))
+                        logger.LogInformation("Removed the agent record of {Old} from before its reset (now {New})", j.OldName, back.MachineName);
                     if (j.RestoreSetId is { } set && !j.RestoreOrdered)
                     {
                         j.RestoreOrdered = true;
@@ -378,10 +391,17 @@ public sealed class ResetJoinService(
                 }
                 if (now - j.ResettingUtc > NotBackAfter)
                 {
-                    var key = AlertPrefix + j.Id;
+                    // A key per stage: an open alert keeps its first title, so the old stage's alert is resolved and the new one raised.
+                    var key = j.State is ResetJobStates.AgentBack or ResetJobStates.Joining ? $"{AlertPrefix}{j.Id}:{j.State}" : AlertPrefix + j.Id;
                     active.Add(key);
-                    alerts.Raise(key, Severity.Warning, "devices",
-                        j.Mode == ResetModes.Image ? $"{j.OldName} got a fresh Windows but has not come back as {j.NewName}" : $"{j.OldName} was reset but has not come back as {j.NewName}",
+                    var title = j.State switch
+                    {
+                        ResetJobStates.Joining => $"{j.OldName} is back as {j.NewName} but its domain join has not finished",
+                        ResetJobStates.AgentBack => $"{j.OldName} is back as {j.NewName} but has not joined the domain",
+                        _ when j.Mode == ResetModes.Image => $"{j.OldName} got a fresh Windows but has not come back as {j.NewName}",
+                        _ => $"{j.OldName} was reset but has not come back as {j.NewName}",
+                    };
+                    alerts.Raise(key, Severity.Warning, "devices", title,
                         $"Reset started at {j.ResettingUtc:u}; last step: {j.Steps.LastOrDefault()?.State}. Connect with AnyDesk or check the PC on site.", j.OldName);
                 }
             }

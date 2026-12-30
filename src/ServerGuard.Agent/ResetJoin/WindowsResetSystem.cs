@@ -64,10 +64,10 @@ public sealed class WindowsResetSystem(ServerClient client, Guid agentId, string
         var osDrive = Environment.GetEnvironmentVariable("SystemDrive") ?? "C:";
 
         // Size of what would be copied (sources on the OS drive), to pick a drive with room.
-        var all = UserFolderCopy.Plan(profiles, "?:", DateTimeOffset.Now);
+        var all = UserFolderCopy.Plan(profiles, "?:", DateTimeOffset.Now, osDrive);
         var need = all.Sum(i => FolderSize(i.Source));
         var dataDrive = ResetChecks.ChooseDataDrive(volumes, need);
-        var copy = dataDrive is null ? [] : UserFolderCopy.Plan(profiles, dataDrive, DateTimeOffset.Now);
+        var copy = dataDrive is null ? [] : UserFolderCopy.Plan(profiles, dataDrive, DateTimeOffset.Now, osDrive);
         var hasSecond = volumes.Any(v => !v.IsOs && v.DriveType.Equals("Fixed", StringComparison.OrdinalIgnoreCase));
 
         var facts = new ResetFacts(isServer, edition, ResetChecks.WinReEnabled(reagentc), mdm.Trim() == "yes", MakersResetConfig(),
@@ -187,6 +187,7 @@ public sealed class WindowsResetSystem(ServerClient client, Guid agentId, string
 
         var (_, localeJson) = await PowerShellAsync(LocaleScript, TimeSpan.FromMinutes(1), ct);
         var (input, system, ui, user) = ParseLocale(localeJson);
+        if (SignedInUserLocale() is { } signedIn) (input, user) = (signedIn.Input, signedIn.User ?? user); // the script runs as SYSTEM
         var utf8 = new UTF8Encoding(false);
         var group = AdministratorsGroup();
         string? productKey = null;
@@ -214,6 +215,40 @@ public sealed class WindowsResetSystem(ServerClient client, Guid agentId, string
             return (Get("input", "0409:00000409"), Get("system", "en-US"), Get("ui", "en-US"), Get("user", "en-US"));
         }
         catch (JsonException) { return ("0409:00000409", "en-US", "en-US", "en-US"); }
+    }
+
+    /// <summary>The keyboards and locale of the last user who signed in (else any signed-in user), from their loaded registry hive;
+    /// null when no user hive is loaded.</summary>
+    private static (string Input, string? User)? SignedInUserLocale()
+    {
+        try
+        {
+            using var logonUi = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\LogonUI");
+            List<string> sids = logonUi?.GetValue("LastLoggedOnUserSID") is string last ? [last] : [];
+            sids.AddRange(Registry.Users.GetSubKeyNames().Where(n => n.StartsWith("S-1-5-21-", StringComparison.Ordinal) && !n.EndsWith("_Classes", StringComparison.Ordinal)));
+            foreach (var sid in sids.Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                using var hive = Registry.Users.OpenSubKey(sid);
+                if (hive is null) continue;
+                using var profile = hive.OpenSubKey(@"Control Panel\International\User Profile");
+                using var preloadKey = hive.OpenSubKey(@"Keyboard Layout\Preload");
+                using var intl = hive.OpenSubKey(@"Control Panel\International");
+                var preload = preloadKey?.GetValueNames().OrderBy(n => int.TryParse(n, out var i) ? i : int.MaxValue)
+                    .Select(n => preloadKey.GetValue(n) as string).OfType<string>().ToList();
+                var locale = ResetKitFiles.UserLocale(profile?.GetValue("Languages") as string[], l => KeyboardsOf(profile, l), preload,
+                    intl?.GetValue("LocaleName") as string);
+                if (locale is not null) return locale;
+            }
+        }
+        catch (Exception ex) when (ex is System.Security.SecurityException or UnauthorizedAccessException or IOException) { }
+        return null;
+    }
+
+    /// <summary>A language's keyboards ("0C01:00000401"), in the user's order (each value is its position).</summary>
+    private static IReadOnlyList<string> KeyboardsOf(RegistryKey? profile, string language)
+    {
+        using var k = profile?.OpenSubKey(language);
+        return k is null ? [] : k.GetValueNames().Where(n => n.Contains(':')).OrderBy(n => k.GetValue(n) is int i ? i : int.MaxValue).ToList();
     }
 
     private static void CopyIdentity(string from, string[] files, string to)

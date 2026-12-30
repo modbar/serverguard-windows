@@ -16,9 +16,10 @@ public static class UserFolderCopy
 
     private static readonly string[] SystemSids = ["S-1-5-18", "S-1-5-19", "S-1-5-20"];
 
-    public static IReadOnlyList<CopyItem> Plan(IReadOnlyList<UserProfile> profiles, string dataDrive, DateTimeOffset now)
+    public static IReadOnlyList<CopyItem> Plan(IReadOnlyList<UserProfile> profiles, string dataDrive, DateTimeOffset now, string osDrive = "C:")
     {
         var drive = dataDrive.TrimEnd('\\');
+        var os = osDrive.TrimEnd('\\') + "\\";
         var stamp = now.ToString("yyyy-MM-dd-HHmm");
         var items = new List<CopyItem>();
         foreach (var p in profiles)
@@ -29,7 +30,8 @@ public static class UserFolderCopy
             foreach (var name in FolderNames)
             {
                 if (!p.Folders.TryGetValue(name, out var source) || string.IsNullOrWhiteSpace(source)) continue;
-                if (source.StartsWith(drive + "\\", StringComparison.OrdinalIgnoreCase)) continue; // already on the data drive: survives the reset
+                // Only the Windows drive is wiped: a folder on another drive or a share survives the reset, so it is neither copied nor counted.
+                if (!source.StartsWith(os, StringComparison.OrdinalIgnoreCase)) continue;
                 items.Add(new CopyItem(p.User, name, source, $@"{drive}\Before-Reset\{stamp}\{p.User}\{name}"));
             }
         }

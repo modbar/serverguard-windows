@@ -62,7 +62,9 @@ export function ImageJoinDialog({ s, disks, image, onClose, onStarted }: {
           </Box>
           <Alert severity="info">{t('image.dialog.language', { language: image.language })}</Alert>
           {!image.hasKey && <Alert severity="warning">{t('image.noKey')}</Alert>}
-          {!drive && <FormControlLabel control={<Checkbox checked={noDrive} onChange={e => setNoDrive(e.target.checked)} />} label={t('resetJoin.noDrive')} />}
+          {/* Shown with a drive too: the agent may still refuse it (a USB disk, locked or too full), and then this is the way on. */}
+          <FormControlLabel control={<Checkbox checked={noDrive} onChange={e => setNoDrive(e.target.checked)} />}
+            label={drive ? t('resetJoin.noDriveIfNone', { drive }) : t('resetJoin.noDrive')} />
           <RestoreAfterCheckbox own={own} checked={restore} onChange={setRestoreAfter} />
           {win11 && (
             <FormControlLabel control={<Checkbox checked={hardware} onChange={e => setHardware(e.target.checked)} />} label={t('image.dialog.hardware')} />

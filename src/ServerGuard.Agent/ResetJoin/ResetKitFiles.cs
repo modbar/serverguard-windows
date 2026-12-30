@@ -36,6 +36,21 @@ public static class ResetKitFiles
         new XAttribute("name", name), new XAttribute("processorArchitecture", "amd64"), new XAttribute("publicKeyToken", "31bf3856ad364e35"),
         new XAttribute("language", "neutral"), new XAttribute("versionScope", "nonSxS"), new XAttribute(XNamespace.Xmlns + "wcm", Wcm), content);
 
+    /// <summary>The signed-in user's keyboards and locale (the agent runs as SYSTEM, whose own settings are the setup defaults).</summary>
+    public static (string Input, string? User)? UserLocale(IReadOnlyList<string>? languages, Func<string, IReadOnlyList<string>> tipsOf,
+        IReadOnlyList<string>? preload, string? localeName)
+    {
+        // Each language's first keyboard ("0C01:00000401"), else the Preload layouts ("00000401" -> "0401:00000401").
+        var tips = (languages ?? []).Select(l => tipsOf(l).FirstOrDefault(t => IsTip(t))).OfType<string>().ToList();
+        if (tips.Count == 0)
+            tips = (preload ?? []).Where(k => k.Length == 8 && k.All(char.IsAsciiHexDigit)).Select(k => $"{k[4..]}:{k}").ToList();
+        if (tips.Count == 0) return null;
+        var user = localeName is { Length: > 0 } n ? n : languages?.FirstOrDefault(l => l.Length > 0);
+        return (string.Join(';', tips.Distinct(StringComparer.OrdinalIgnoreCase)), user);
+    }
+
+    private static bool IsTip(string t) => t.Length == 13 && t[4] == ':' && t.Remove(4, 1).All(char.IsAsciiHexDigit);
+
     /// <summary>Skips the Windows setup screens: name, language/region/keyboard and time zone as before the reset, one local
     /// administrator <see cref="SetupAccount"/> (disabled by first-boot.ps1 after the domain join). No auto-logon.</summary>
     public static string UnattendXml(string computerName, string inputLocale, string systemLocale, string uiLanguage, string userLocale, string timeZone,

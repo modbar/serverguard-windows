@@ -252,7 +252,7 @@ public class ResetJoinServiceTests : IDisposable
         Kit();
         var pc = Pc();
         await Resets.StartAsync(pc.Id, new(b.Id, "DESKTOP-AB12", false), "admin", default);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => Resets.StartAsync(pc.Id, new(b.Id, "DESKTOP-AB12", false), "admin", default));
+        await Assert.ThrowsAsync<Infrastructure.Join.ResetInProgressException>(() => Resets.StartAsync(pc.Id, new(b.Id, "DESKTOP-AB12", false), "admin", default));
         Assert.Single(pc.Pending);
     }
 
@@ -430,6 +430,64 @@ public class ResetJoinServiceTests : IDisposable
         Assert.Throws<ArgumentException>(() => _agents.Queue(pc.Id, AgentCommandTypes.ResetAndJoin, Guid.NewGuid().ToString("N"), "mcp"));
         Assert.Throws<ArgumentException>(() => _agents.Queue(pc.Id, AgentCommandTypes.RetryJoin, Guid.NewGuid().ToString("N"), "mcp"));
         Assert.Empty(pc.Pending);
+    }
+
+    [Fact]
+    public async Task The_agent_cannot_report_the_steps_only_the_server_sees()
+    {
+        var (_, pc, job, _) = await Started();
+        Resets.Report(pc.Id, new(job.Id, ResetJobStates.Resetting, true, null));
+        Resets.Report(pc.Id, new(job.Id, ResetJobStates.Completed, true, "done"));
+        Resets.Report(pc.Id, new(job.Id, ResetJobStates.AgentBack, true, null));
+        Assert.Equal(ResetJobStates.Resetting, Resets.Jobs(pc.Id).Single().State);
+
+        _clock.Now = _clock.Now.AddMinutes(30);
+        var back = Pc("BR1-PC-001");
+        Resets.Evaluate(new HashSet<string>(), _alerts);
+        // Retry join's output is kept as a step, but only the join itself moves the job to joining and completed.
+        Assert.True(Resets.Report(back.Id, new(job.Id, ResetJobStates.Joining, true, "Joined")));
+        Assert.True(Resets.Report(back.Id, new(job.Id, ResetJobStates.Completed, true, null)));
+        var view = Resets.Jobs(pc.Id).Single();
+        Assert.Equal(ResetJobStates.AgentBack, view.State);
+        Assert.Contains(view.Steps, s => s.State == ResetJobStates.Joining && s.Detail == "Joined");
+        Assert.Null(view.DoneUtc);
+    }
+
+    [Fact]
+    public async Task The_late_alert_says_how_far_the_pc_got()
+    {
+        var (_, pc, job, token) = await Started();
+        Resets.Report(pc.Id, new(job.Id, ResetJobStates.Resetting, true, null));
+        _clock.Now = _clock.Now.AddMinutes(30);
+        Pc("BR1-PC-001");
+        Resets.Evaluate(new HashSet<string>(), _alerts);
+        _clock.Now = _clock.Now.AddHours(3);
+        var active = new HashSet<string>();
+        Resets.Evaluate(active, _alerts);
+        var alert = Assert.Single(_alerts.List(openOnly: true), a => active.Contains(a.Key));
+        Assert.Equal("DESKTOP-AB12 is back as BR1-PC-001 but has not joined the domain", alert.Title);
+
+        // The next stage gets its own alert (the monitor resolves the keys no longer active).
+        await Join.RequestAsync(Req(token), "10.147.17.20", "https://x", null, null, default);
+        var next = new HashSet<string>();
+        Resets.Evaluate(next, _alerts);
+        Assert.DoesNotContain(alert.Key, next);
+        alert = Assert.Single(_alerts.List(openOnly: true), a => next.Contains(a.Key));
+        Assert.StartsWith(Infrastructure.Join.ResetJoinService.AlertPrefix, alert.Key);
+        Assert.Equal("DESKTOP-AB12 is back as BR1-PC-001 but its domain join has not finished", alert.Title);
+    }
+
+    [Fact]
+    public async Task The_old_agent_record_goes_once_the_job_is_completed()
+    {
+        var b = await Branch();
+        Kit();
+        var pc = Pc();
+        var job = await Resets.StartAsync(pc.Id, new(b.Id, "DESKTOP-AB12", false), "admin", default);
+        var back = await CompleteAsync(pc, job, ResetJobStates.Resetting);
+        Assert.Null(_agents.Get(pc.Id));
+        Assert.NotNull(_agents.Get(back.Id));
+        Assert.Equal(job.Id, Resets.Jobs(back.Id).Single().Id);
     }
 
     private static JoinRequest Req(string key, string name = "BR1-PC-001") =>

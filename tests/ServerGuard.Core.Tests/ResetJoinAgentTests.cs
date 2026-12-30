@@ -123,6 +123,22 @@ public class UserFolderCopyTests
     }
 
     [Fact]
+    public void Only_folders_on_the_windows_drive_are_copied_and_counted()
+    {
+        // The size check plans with "?:" before a drive is chosen: a folder on another drive or a share survives the reset.
+        var p = new UserProfile("omar", "S-1-5-21-1-2-3-1002", new Dictionary<string, string>
+        {
+            ["Desktop"] = @"E:\Desk\omar",
+            ["Documents"] = @"\\fs01\home\omar\Documents",
+            ["Downloads"] = @"C:\Users\omar\Downloads",
+        });
+        var sizing = UserFolderCopy.Plan([p], "?:", At);
+        Assert.Equal(["Downloads"], sizing.Select(i => i.Folder));
+        Assert.Equal(["Downloads"], UserFolderCopy.Plan([p], "D:", At).Select(i => i.Folder));
+        Assert.Empty(UserFolderCopy.Plan([p], "D:", At, osDrive: "F:"));
+    }
+
+    [Fact]
     public void System_profiles_are_skipped()
     {
         var plan = UserFolderCopy.Plan([P("Default"), P("Public"), P("defaultuser0"), P("svc", sid: "S-1-5-18"), P("lo", sid: "S-1-5-19"), P("ns", sid: "S-1-5-20"), P("mona")], "D:", At);
@@ -158,6 +174,29 @@ public class ResetKitFilesTests
             "ENROLL-KEY", nwid,
             [new("anydesk", Guid.NewGuid(), "AnyDesk.exe", new string('a', 64), "exe", "--install \"C:\\Program Files (x86)\\AnyDesk\" --start-with-win --silent"),
              new("zerotier", Guid.NewGuid(), "ZeroTier One.msi", new string('b', 64), "msi", "")]);
+
+    [Fact]
+    public void Keyboards_and_locale_come_from_the_users_hive()
+    {
+        // HKU\<sid>\Control Panel\International\User Profile: languages in order, each with its keyboards (value = order).
+        var tips = new Dictionary<string, IReadOnlyList<string>>
+        {
+            ["ar-EG"] = ["0C01:00000401"],
+            ["en-US"] = ["0409:00000409", "0409:00020409"],
+        };
+        var l = ResetKitFiles.UserLocale(["ar-EG", "en-US"], x => tips.GetValueOrDefault(x, []), ["00000401"], "ar-EG");
+        Assert.Equal(("0C01:00000401;0409:00000409", "ar-EG"), l);
+    }
+
+    [Fact]
+    public void Keyboards_fall_back_to_the_preload_list_then_to_nothing()
+    {
+        Assert.Equal(("0401:00000401;0409:00000409", "ar-SA"),
+            ResetKitFiles.UserLocale(null, _ => [], ["00000401", "00000409"], "ar-SA"));
+        Assert.Equal(("0409:00020409", "en-GB"), ResetKitFiles.UserLocale(["en-GB"], _ => [], ["00020409"], null));
+        Assert.Null(ResetKitFiles.UserLocale(null, _ => [], null, null));
+        Assert.Null(ResetKitFiles.UserLocale([], _ => [], ["bad"], null));
+    }
 
     [Fact]
     public void ResetConfig_runs_our_script_in_both_reset_phases()

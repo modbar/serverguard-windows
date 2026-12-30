@@ -65,10 +65,10 @@ public sealed partial class WindowsImageSystem(ServerClient client, Guid agentId
         var problems = ImageChecks.Problems(facts, need, win11, flags.UnsupportedHardwareOk).ToList();
         var volumes = await WindowsResetSystem.VolumesAsync(ct);
         var profiles = await UserFolderCopy.ProfilesAsync(ct);
-        var all = UserFolderCopy.Plan(profiles, "?:", DateTimeOffset.Now);
+        var all = UserFolderCopy.Plan(profiles, "?:", DateTimeOffset.Now, osDrive);
         var copyBytes = all.Sum(i => WindowsResetSystem.FolderSize(i.Source));
         var dataDrive = ResetChecks.ChooseDataDrive(volumes, copyBytes);
-        var copy = dataDrive is null ? [] : UserFolderCopy.Plan(profiles, dataDrive, DateTimeOffset.Now);
+        var copy = dataDrive is null ? [] : UserFolderCopy.Plan(profiles, dataDrive, DateTimeOffset.Now, osDrive);
         if (dataDrive is null && !flags.NoDataDriveOk)
             problems.Add("There is no other drive with room for the users' files: confirm to install anyway (the files on C: are lost).");
         if (!WindowsResetSystem.WiredUp() && WindowsResetSystem.WifiProfiles() == 0)

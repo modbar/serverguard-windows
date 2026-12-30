@@ -26,12 +26,12 @@ public static class ResetJoinEndpoints
                 await audit.AppendAsync(new AuditEvent(user, "agent.reset-and-join", machine, $"→ {job.NewName} ({job.Branch})", true, AuthEndpoints.Ip(ctx)), ct);
                 return Results.Ok(job);
             }
-            catch (ArgumentException ex)
+            catch (ResetInProgressException ex) { return Results.Conflict(new { error = ex.Message }); }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
             {
                 await audit.AppendAsync(new AuditEvent(user, "agent.reset-and-join", machine, ex.Message, false, AuthEndpoints.Ip(ctx)), ct);
                 return Results.BadRequest(new { error = ex.Message });
             }
-            catch (InvalidOperationException ex) { return Results.Conflict(new { error = ex.Message }); }
             catch (KeyNotFoundException) { return Results.NotFound(); }
         }).RequireAuthorization(Policies.ManageDomain);
 
@@ -49,12 +49,12 @@ public static class ResetJoinEndpoints
                     true, AuthEndpoints.Ip(ctx)), ct);
                 return Results.Ok(job);
             }
-            catch (ArgumentException ex)
+            catch (ResetInProgressException ex) { return Results.Conflict(new { error = ex.Message }); }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
             {
                 await audit.AppendAsync(new AuditEvent(user, "device.image-and-join", machine, ex.Message, false, AuthEndpoints.Ip(ctx)), ct);
                 return Results.BadRequest(new { error = ex.Message });
             }
-            catch (InvalidOperationException ex) { return Results.Conflict(new { error = ex.Message }); }
             catch (KeyNotFoundException) { return Results.NotFound(); }
         }).RequireAuthorization(Policies.ManageDomain);
 
