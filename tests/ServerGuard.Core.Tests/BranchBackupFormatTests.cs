@@ -119,4 +119,17 @@ public class BranchBackupFormatTests
         // Only its own endpoint (an order with a set and a snapshot) queues it.
         Assert.False(ServerGuard.Core.Join.ResetJoinRules.AllowedOnGenericEndpoint(AgentCommandTypes.BackupRestore));
     }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(4 << 20)]
+    [InlineData((4 << 20) + 1)]
+    [InlineData(9 << 20)]
+    public async Task Format_EncryptedLength_Exact(int size)
+    {
+        using var output = new MemoryStream();
+        await BranchBackupFormat.EncryptAsync(new MemoryStream(new byte[size]), output, Key, Id, default);
+        Assert.Equal(output.Length, BranchBackupFormat.EncryptedLength(size));
+    }
 }

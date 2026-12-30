@@ -15,6 +15,9 @@ public static class BranchBackupFormat
     private const int MaxStoredChunk = ChunkSize + BackupCipher.HeaderSize;
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
+    /// <summary>The exact size <see cref="EncryptAsync"/> writes for a plaintext of this size (needed up front for the PUT).</summary>
+    public static long EncryptedLength(long plain) => plain + ((plain + ChunkSize - 1) / ChunkSize + 1) * (4L + BackupCipher.HeaderSize);
+
     public static string BlobId(byte[] key, string sha256Hex) =>
         Convert.ToHexString(HMACSHA256.HashData(key, Encoding.ASCII.GetBytes(sha256Hex.ToLowerInvariant()))).ToLowerInvariant();
 
