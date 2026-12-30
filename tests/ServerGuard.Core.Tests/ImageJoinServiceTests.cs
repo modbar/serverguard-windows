@@ -149,6 +149,22 @@ public sealed class ImageJoinServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task ImageJob_RestoreBackup_OrdersRestoreOnCompleted()
+    {
+        var b = await _h.Branch();
+        _h.Kit();
+        await ImageReady();
+        var pc = _h.Pc(version: "1.27.0");
+        var set = Guid.NewGuid();
+        List<(Guid, Guid)> ordered = [];
+        _h.Resets.CurrentBackupSet = _ => set;
+        _h.Resets.OnCompletedRestore = (a, s) => { ordered.Add((a, s)); return Task.CompletedTask; };
+        var job = await _h.Resets.StartImageAsync(pc.Id, new ImageStartRequest(b.Id, pc.MachineName, false, false, false, RestoreBackup: true), "admin", default);
+        var back = await _h.CompleteAsync(pc, job, ResetJobStates.Installing);
+        Assert.Equal([(back.Id, set)], ordered);
+    }
+
+    [Fact]
     public async Task Cancel_DuringDownload_Allowed()
     {
         var (pc, job) = await Started();

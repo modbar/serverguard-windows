@@ -160,6 +160,8 @@ public sealed class MonitoringService(
 
         if (OperatingSystem.IsWindows()) services.GetService<ServerGuard.Infrastructure.Join.ResetJoinService>()?.Evaluate(active, alerts);
         if (OperatingSystem.IsWindows()) services.GetService<ServerGuard.Software.Distribution.DistributionPointService>()?.Evaluate(alerts);
+        if (OperatingSystem.IsWindows()) services.GetService<ServerGuard.Software.BranchBackup.BranchBackupService>()?.Evaluate();
+        if (OperatingSystem.IsWindows() && DateTimeOffset.UtcNow.Minute == 7) services.GetService<ServerGuard.Software.BranchBackup.BranchBackupHqStore>()?.Sweep();
 
         foreach (var prefix in new[] { "disk:", "cpu:", "offline:", "defender-", "perf-", "backup-", "ad:locked", ServerGuard.Infrastructure.Join.ResetJoinService.AlertPrefix }.Concat(AgentWatch.Prefixes))
             alerts.ResolveOthers(prefix, active);

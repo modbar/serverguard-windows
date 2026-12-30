@@ -3,7 +3,7 @@ using System.Text.Json;
 namespace ServerGuard.Core.Backup;
 
 /// <summary>HTTP-like answers of the store (the DP and HQ send them as status codes).</summary>
-public enum BackupStoreResult { Ok = 200, Created = 201, Bad = 400, NotFound = 404, Exists = 409, Full = 507 }
+public enum BackupStoreResult { Ok = 200, Created = 201, Bad = 400, Forbidden = 403, NotFound = 404, Exists = 409, Full = 507 }
 
 public static class BranchBackupRules
 {

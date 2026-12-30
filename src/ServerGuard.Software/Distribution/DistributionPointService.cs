@@ -17,6 +17,8 @@ public sealed class DistributionPoint
     public Guid AgentId { get; set; }
     public string Drive { get; set; } = "";
     public int QuotaGb { get; set; } = 100;
+    /// <summary>Room for branch backups, apart from the content quota.</summary>
+    public int BackupQuotaGb { get; set; } = 100;
     public TimeOnly WindowStart { get; set; } = new(22, 0);
     public TimeOnly WindowEnd { get; set; } = new(6, 0);
     public int SpeedMbit { get; set; } = 20;
@@ -33,7 +35,7 @@ public sealed class DistributionPoint
 public sealed record DpStatusView(
     Guid BranchId, string Branch, Guid AgentId, string Device, string State, int Held, int Wanted, long BytesUsed, long WantedBytes, long QuotaBytes,
     long? FreeBytes, DateTimeOffset? LastSyncUtc, DateTimeOffset? SeenUtc, string? LastError, int Fallbacks7d, IReadOnlyList<string> Waiting,
-    string Drive, int QuotaGb, string WindowStart, string WindowEnd, int SpeedMbit, int Port);
+    string Drive, int QuotaGb, string WindowStart, string WindowEnd, int SpeedMbit, int Port, int BackupQuotaGb = 100);
 
 public static class DpStates
 {
@@ -47,7 +49,7 @@ public static class DpStates
 /// <summary>A PC that could become the branch's distribution point (on its network); <see cref="Supported"/> = agent 1.26+.</summary>
 public sealed record DpCandidate(Guid AgentId, string Machine, string? Version, bool Online, string? Ip, IReadOnlyList<DiskMetric> Disks, bool Supported);
 
-public sealed record DpRequest(Guid AgentId, string Drive, int QuotaGb, string WindowStart, string WindowEnd, int SpeedMbit, int Port);
+public sealed record DpRequest(Guid AgentId, string Drive, int QuotaGb, string WindowStart, string WindowEnd, int SpeedMbit, int Port, int BackupQuotaGb = 100);
 
 /// <summary>Distribution points per branch: settings, the files each should hold, what it reports, and (for branch PCs) where to
 /// download from.</summary>
@@ -61,6 +63,10 @@ public sealed class DistributionPointService(
     public Func<IReadOnlyList<DpContentItem>> ImageContent { get; set; } = () => [];
     /// <summary>Where HQ keeps an image file by SHA-256, or null; set at startup.</summary>
     public Func<string, string?> ImageFile { get; set; } = _ => null;
+    /// <summary>The branch backup sets this DP keeps (by DP agent id); set at startup.</summary>
+    public Func<Guid, IReadOnlyList<Guid>> BackupSetsFor { get; set; } = _ => [];
+    /// <summary>What the DP reported it holds of each backup set; set at startup.</summary>
+    public Action<Guid, IReadOnlyList<DpBackupSetState>> OnBackupState { get; set; } = (_, _) => { };
     public static readonly TimeSpan MaxWait = TimeSpan.FromHours(36);
     private readonly string _file = JsonFile.PathOf("distribution", "distribution-points.json");
     private readonly Lock _lock = new();
@@ -108,6 +114,7 @@ public sealed class DistributionPointService(
         if (agent.Last?.Disks.Any(d => string.Equals(d.Name.TrimEnd('\\'), drive, StringComparison.OrdinalIgnoreCase)) != true)
             throw new ArgumentException($"{agent.MachineName} has no drive {drive}.");
         if (req.QuotaGb < 10) throw new ArgumentException("Give the distribution point at least 10 GB.");
+        if (req.BackupQuotaGb is < 0 or > 100_000) throw new ArgumentException("The backup space is 0 to 100000 GB (0 = no branch backups on it).");
         if (req.Port is < 1024 or > 65535) throw new ArgumentException("The port must be between 1024 and 65535.");
         if (req.SpeedMbit < 0) throw new ArgumentException("The speed limit cannot be negative (0 = no limit).");
         var start = Time(req.WindowStart);
@@ -135,6 +142,7 @@ public sealed class DistributionPointService(
             }
             dp.Drive = drive;
             dp.QuotaGb = req.QuotaGb;
+            dp.BackupQuotaGb = req.BackupQuotaGb;
             dp.WindowStart = start;
             dp.WindowEnd = end;
             dp.SpeedMbit = req.SpeedMbit;
@@ -176,7 +184,8 @@ public sealed class DistributionPointService(
         if (OfAgent(agentId) is not { } dp || Branch(dp.BranchId) is not { } b) return null;
         var key = secrets.Unprotect(dp.ProtectedTicketKey)
             ?? throw new InvalidOperationException("The distribution point's ticket key cannot be read on this server: set the distribution point again.");
-        return new(dp.BranchId, dp.Drive, dp.QuotaGb * (1L << 30), dp.WindowStart, dp.WindowEnd, dp.SpeedMbit, dp.Port, key, b.Subnets);
+        return new(dp.BranchId, dp.Drive, dp.QuotaGb * (1L << 30), dp.WindowStart, dp.WindowEnd, dp.SpeedMbit, dp.Port, key, b.Subnets,
+            dp.BackupQuotaGb * (1L << 30), BackupSetsFor(agentId));
     }
 
     // ---------------- content ----------------
@@ -264,8 +273,10 @@ public sealed class DistributionPointService(
             dp.State = r;
             dp.StateUtc = clock.GetUtcNow();
             if (!string.IsNullOrEmpty(r.Thumbprint)) dp.Thumbprint = r.Thumbprint;
+            dp.State = r with { Backup = null }; // kept by branch backup, not here
             JsonFile.Save(_file, list);
         }
+        if (r.Backup is { } held) OnBackupState(agentId, held);
     }
 
     // ---------------- where branch PCs download from ----------------
@@ -463,7 +474,7 @@ public sealed class DistributionPointService(
             list.Add(new(dp.BranchId, b?.Name ?? "?", dp.AgentId, agent?.MachineName ?? "?", state, heldWanted, wanted?.Count ?? 0,
                 dp.State?.BytesUsed ?? 0, wanted?.Sum(w => w.Size) ?? 0, dp.QuotaGb * (1L << 30), dp.State?.FreeBytes, dp.State?.LastSyncUtc, seen,
                 dp.State?.LastError, fallbacks, waitingNames, dp.Drive, dp.QuotaGb, dp.WindowStart.ToString("HH:mm", CultureInfo.InvariantCulture),
-                dp.WindowEnd.ToString("HH:mm", CultureInfo.InvariantCulture), dp.SpeedMbit, dp.Port));
+                dp.WindowEnd.ToString("HH:mm", CultureInfo.InvariantCulture), dp.SpeedMbit, dp.Port, dp.BackupQuotaGb));
         }
         return list;
     }

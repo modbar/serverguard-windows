@@ -50,8 +50,22 @@ public static class SoftwareModule
                 dp.ImageContent = images.Content;
                 dp.ImageFile = sha => images.FilePath(sha) is { } f && File.Exists(f) ? f : null;
             }
+            // Branch backup: the sets the DP keeps and what it holds (resolved late: branch backup needs the DP service).
+            dp.BackupSetsFor = id => sp.GetService<BranchBackup.BranchBackupService>()?.SetsForDp(id) ?? [];
+            dp.OnBackupState = (id, held) => sp.GetService<BranchBackup.BranchBackupService>()?.DpHolds(id, held);
             return dp;
         });
+        services.AddSingleton(sp =>
+        {
+            var b = new BranchBackup.BranchBackupService(sp.GetRequiredService<Distribution.DistributionPointService>(),
+                sp.GetRequiredService<ServerGuard.Infrastructure.Join.JoinService>(), sp.GetRequiredService<AgentRegistry>(),
+                sp.GetRequiredService<ServerGuard.Infrastructure.Storage.SecretBox>(), sp.GetRequiredService<AlertService>(), sp.GetRequiredService<TimeProvider>());
+            b.WireTo(sp.GetRequiredService<Distribution.DistributionPointService>(), sp.GetService<ServerGuard.Infrastructure.Join.ResetJoinService>());
+            return b;
+        });
+        services.AddSingleton(sp => new BranchBackup.BranchBackupHqStore(sp.GetRequiredService<BranchBackup.BranchBackupService>(),
+            () => new DriveInfo(Path.GetPathRoot(Path.GetFullPath(ServerGuard.Infrastructure.Storage.JsonFile.DataDirectory))!).AvailableFreeSpace,
+            sp.GetRequiredService<TimeProvider>()));
         return services;
     }
 
@@ -198,6 +212,7 @@ public static class SoftwareModule
             return Results.Ok(p);
         }));
         Distribution.DistributionEndpoints.MapDistributionPoints(app);
+        BranchBackup.BranchBackupEndpoints.MapBranchBackup(app);
 
         // ---- agents
         var agent = app.MapGroup("/api/agent/software").AllowAnonymous();

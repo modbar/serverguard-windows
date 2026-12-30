@@ -45,9 +45,11 @@ public static class ResetModes
 
 /// <summary>"Install fresh Windows and join": like <see cref="ResetStartRequest"/>, plus the Windows 11 hardware confirmation and
 /// "download from HQ now" (skip waiting for the branch distribution point).</summary>
-public sealed record ImageStartRequest(Guid BranchId, string ConfirmName, bool NoDataDriveOk, bool UnsupportedHardwareOk, bool FromHqNow);
+public sealed record ImageStartRequest(Guid BranchId, string ConfirmName, bool NoDataDriveOk, bool UnsupportedHardwareOk, bool FromHqNow,
+    bool RestoreBackup = false);
 
-public sealed record ResetStartRequest(Guid BranchId, string ConfirmName, bool NoDataDriveOk);
+/// <param name="RestoreBackup">When the PC is back and joined, restore the newest branch backup of this machine into C:\Restored-{date}.</param>
+public sealed record ResetStartRequest(Guid BranchId, string ConfirmName, bool NoDataDriveOk, bool RestoreBackup = false);
 
 public sealed record ResetStepReport(Guid JobId, string State, bool Ok, string? Detail);
 

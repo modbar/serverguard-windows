@@ -43,11 +43,14 @@ public sealed class ResetJob
     public string Mode { get; set; } = ResetModes.Reset;
     /// <summary>Image mode: download from HQ now instead of waiting for the branch distribution point.</summary>
     public bool FromHqNow { get; set; }
+    /// <summary>The branch backup set to restore once the job is completed (asked for at the start, when the machine had one).</summary>
+    public Guid? RestoreSetId { get; set; }
+    public bool RestoreOrdered { get; set; }
 }
 
 public sealed record ResetJobView(Guid Id, Guid AgentId, Guid? NewAgentId, string OldName, string NewName, string Branch, bool KeepName, string State,
     IReadOnlyList<ResetStep> Steps, string RequestedBy, DateTimeOffset RequestedUtc, DateTimeOffset? ResettingUtc, DateTimeOffset? DoneUtc,
-    string Mode = ResetModes.Reset, bool FromHqNow = false);
+    string Mode = ResetModes.Reset, bool FromHqNow = false, Guid? RestoreSetId = null);
 
 /// <summary>
 /// "Reset and join" jobs: a SuperAdmin resets Windows on a PC's OS drive; the agent stages a kit that brings the PC back with
@@ -67,6 +70,10 @@ public sealed class ResetJoinService(
 
     /// <summary>The server's Windows image (image mode); set at startup.</summary>
     public WindowsImageService? Images { get; set; }
+    /// <summary>The machine's newest branch backup set with a snapshot, or null; set at startup by branch backup.</summary>
+    public Func<Guid, Guid?> CurrentBackupSet { get; set; } = _ => null;
+    /// <summary>Orders the restore of a set's newest snapshot to the agent that came back; set at startup by branch backup.</summary>
+    public Func<Guid, Guid, Task>? OnCompletedRestore { get; set; }
 
     private readonly string _jobsFile = JsonFile.PathOf("join", "reset-jobs.json");
     private readonly string _settingsFile = JsonFile.PathOf("join", "reset-kit.json");
@@ -81,7 +88,7 @@ public sealed class ResetJoinService(
     }
 
     private static ResetJobView View(ResetJob j) => new(j.Id, j.AgentId, j.NewAgentId, j.OldName, j.NewName, j.Branch, j.KeepName, j.State, j.Steps, j.RequestedBy,
-        j.RequestedUtc, j.ResettingUtc, j.DoneUtc, j.Mode, j.FromHqNow);
+        j.RequestedUtc, j.ResettingUtc, j.DoneUtc, j.Mode, j.FromHqNow, j.RestoreSetId);
 
     // ---------------- settings ----------------
 
@@ -106,7 +113,7 @@ public sealed class ResetJoinService(
     }
 
     public Task<ResetJobView> StartAsync(Guid agentId, ResetStartRequest req, string actor, CancellationToken ct) =>
-        StartCoreAsync(agentId, req.BranchId, req.ConfirmName, ResetModes.Reset, false, req.NoDataDriveOk ? [NoDataDriveOk] : [], actor, ct);
+        StartCoreAsync(agentId, req.BranchId, req.ConfirmName, ResetModes.Reset, false, req.NoDataDriveOk ? [NoDataDriveOk] : [], req.RestoreBackup, actor, ct);
 
     /// <summary>"Install fresh Windows and join": like <see cref="StartAsync"/>, with the server's Windows image instead of Windows' own reset.</summary>
     public Task<ResetJobView> StartImageAsync(Guid agentId, ImageStartRequest req, string actor, CancellationToken ct)
@@ -115,11 +122,11 @@ public sealed class ResetJoinService(
         if (req.NoDataDriveOk) flags.Add(NoDataDriveOk);
         if (req.UnsupportedHardwareOk) flags.Add(UnsupportedHardwareOk);
         if (req.FromHqNow) flags.Add(HqNow);
-        return StartCoreAsync(agentId, req.BranchId, req.ConfirmName, ResetModes.Image, req.FromHqNow, flags, actor, ct);
+        return StartCoreAsync(agentId, req.BranchId, req.ConfirmName, ResetModes.Image, req.FromHqNow, flags, req.RestoreBackup, actor, ct);
     }
 
     private async Task<ResetJobView> StartCoreAsync(Guid agentId, Guid branchId, string? confirmName, string mode, bool fromHqNow, List<string> flags,
-        string actor, CancellationToken ct)
+        bool restoreBackup, string actor, CancellationToken ct)
     {
         var image = mode == ResetModes.Image;
         var command = image ? AgentCommandTypes.ImageAndJoin : AgentCommandTypes.ResetAndJoin;
@@ -157,7 +164,7 @@ public sealed class ResetJoinService(
             AgentId = agentId, OldName = agent.MachineName, BranchId = branch.Id, Branch = branch.Name, NewName = name, KeepName = keep,
             RequestedBy = actor, RequestedUtc = now, TokenHash = JoinTokens.Hash(token), ProtectedToken = secrets.Protect(token)!,
             TokenExpiresUtc = now + TokenLifetime, Steps = [new ResetStep(ResetJobStates.Requested, true, $"by {actor}", now)],
-            Mode = mode, FromHqNow = fromHqNow,
+            Mode = mode, FromHqNow = fromHqNow, RestoreSetId = restoreBackup ? CurrentBackupSet(agentId) : null,
         };
         lock (_lock)
         {
@@ -327,6 +334,7 @@ public sealed class ResetJoinService(
     public void Evaluate(ISet<string> active, AlertService alerts)
     {
         var now = clock.GetUtcNow();
+        List<(Guid Agent, Guid Set, string Machine)> restores = [];
         lock (_lock)
         {
             var jobs = Load();
@@ -360,6 +368,11 @@ public sealed class ResetJoinService(
                     && !dom.Equals(j.NewName, StringComparison.OrdinalIgnoreCase))
                 {
                     Advance(j, ResetJobStates.Completed, $"joined, agent reporting as {back.MachineName}");
+                    if (j.RestoreSetId is { } set && !j.RestoreOrdered)
+                    {
+                        j.RestoreOrdered = true;
+                        restores.Add((back.Id, set, back.MachineName));
+                    }
                     changed = true;
                     continue;
                 }
@@ -374,5 +387,12 @@ public sealed class ResetJoinService(
             }
             if (changed) Save(jobs);
         }
+        foreach (var (agent, set, machine) in restores)
+            try { OnCompletedRestore?.Invoke(agent, set).GetAwaiter().GetResult(); }
+            catch (Exception ex) when (ex is ArgumentException or KeyNotFoundException or InvalidOperationException)
+            {
+                alerts.Raise($"backup:restore:{agent:N}", Severity.Warning, "devices", $"{machine} is back but its files were not restored",
+                    ex.Message + " Restore it from the device page (Backup).", machine);
+            }
     }
 }

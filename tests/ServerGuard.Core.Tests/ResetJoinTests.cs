@@ -133,6 +133,62 @@ public class ResetJoinServiceTests : IDisposable
     internal void Report(Infrastructure.Agents.AgentRecord rec, string name, string? domain) =>
         _agents.Accept(rec, new AgentReport { MachineName = name, Domain = domain, Os = "Windows 11 Pro", AgentVersion = "1.25.0", IpAddresses = ["10.147.17.20"] }, "10.147.17.20");
 
+    /// <summary>Takes a started job through install/reset, the agent coming back and the join, to completed. Returns the new agent.</summary>
+    internal async Task<Infrastructure.Agents.AgentRecord> CompleteAsync(Infrastructure.Agents.AgentRecord pc, Infrastructure.Join.ResetJobView job, string installedState)
+    {
+        var token = Resets.Kit(pc.Id, job.Id, "https://x", null).JoinToken;
+        Resets.Report(pc.Id, new(job.Id, installedState, true, null));
+        _clock.Now = _clock.Now.AddMinutes(40);
+        var back = Pc(job.NewName, domain: "WORKGROUP");
+        Resets.Evaluate(new HashSet<string>(), _alerts);
+        var res = await Join.RequestAsync(new JoinRequest(token, job.NewName, "Windows 11 Pro", "Professional", "SN1", ["00155D010203"], null, "1.27.0"),
+            "10.147.17.20", "https://x", null, null, default);
+        await Join.CompleteAsync(new JoinCompletion(token, res.RequestId, true, "Joined"), default);
+        _clock.Now = _clock.Now.AddMinutes(5);
+        Report(back, job.NewName, "CONTOSO");
+        Resets.Evaluate(new HashSet<string>(), _alerts);
+        Assert.Equal(ResetJobStates.Completed, Resets.Jobs(pc.Id).Single().State);
+        return back;
+    }
+
+    [Fact]
+    public async Task ResetJob_RestoreBackup_OrdersRestoreOnCompleted()
+    {
+        var b = await Branch();
+        Kit();
+        var pc = Pc();
+        var set = Guid.NewGuid();
+        List<(Guid Agent, Guid Set)> ordered = [];
+        Resets.CurrentBackupSet = id => id == pc.Id ? set : null;
+        Resets.OnCompletedRestore = (a, s) => { ordered.Add((a, s)); return Task.CompletedTask; };
+        var job = await Resets.StartAsync(pc.Id, new(b.Id, "DESKTOP-AB12", false, RestoreBackup: true), "admin", default);
+        Assert.Equal(set, job.RestoreSetId);
+        var back = await CompleteAsync(pc, job, ResetJobStates.Resetting);
+        Assert.Equal([(back.Id, set)], ordered);
+        Resets.Evaluate(new HashSet<string>(), _alerts); // once only
+        Assert.Single(ordered);
+    }
+
+    [Fact]
+    public async Task ResetJob_NoSet_NoRestore()
+    {
+        var b = await Branch();
+        Kit();
+        var pc = Pc();
+        List<Guid> ordered = [];
+        Resets.CurrentBackupSet = _ => null;
+        Resets.OnCompletedRestore = (a, s) => { ordered.Add(s); return Task.CompletedTask; };
+        var job = await Resets.StartAsync(pc.Id, new(b.Id, "DESKTOP-AB12", false, RestoreBackup: true), "admin", default);
+        Assert.Null(job.RestoreSetId);
+        await CompleteAsync(pc, job, ResetJobStates.Resetting);
+        Assert.Empty(ordered);
+        // Not asked: nothing either.
+        var pc2 = Pc("DESKTOP-CD34");
+        Resets.CurrentBackupSet = _ => Guid.NewGuid();
+        var job2 = await Resets.StartAsync(pc2.Id, new(b.Id, "DESKTOP-CD34", false), "admin", default);
+        Assert.Null(job2.RestoreSetId);
+    }
+
     [Fact]
     public async Task Start_refuses_wrong_confirmation_servers_and_old_agents()
     {

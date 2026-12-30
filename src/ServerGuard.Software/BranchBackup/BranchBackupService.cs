@@ -231,8 +231,7 @@ public sealed class BranchBackupService(DistributionPointService dp, JoinService
                 if (on && now - (s.LastUtc ?? s.CreatedUtc) > BranchBackupRules.NoBackupAlertAfter) late.Add(s.Id);
                 else fine.Add(s.Id);
             }
-            S.Orders.RemoveAll(o => now - o.CreatedUtc > OrderLife);
-            Save();
+            if (S.Orders.RemoveAll(o => now - o.CreatedUtc > OrderLife) > 0 || dropped.Count > 0) Save(); // runs every 30 s: write only on change
         }
         foreach (var id in late)
         {
@@ -341,6 +340,21 @@ public sealed class BranchBackupService(DistributionPointService dp, JoinService
             if (S.Sets.FirstOrDefault(s => s.Id == setId && s.Home == BackupStoreKinds.Hq) is not { } set) return false;
             return write ? Owns(a, set) && set.OldHomeSinceUtc is null : MayRead(a, set, clock.GetUtcNow());
         }
+    }
+
+    /// <summary>Plugs branch backup into the distribution point (its settings and reports) and into Reset/Install (restore when back).</summary>
+    public void WireTo(DistributionPointService point, Infrastructure.Join.ResetJoinService? resets = null)
+    {
+        point.BackupSetsFor = SetsForDp;
+        point.OnBackupState = DpHolds;
+        if (resets is null) return;
+        resets.CurrentBackupSet = CurrentSetOf;
+        resets.OnCompletedRestore = (agent, set) =>
+        {
+            var snap = LatestSnapshot(set) ?? throw new InvalidOperationException("The backup has no snapshot.");
+            OrderRestore(agent, set, snap, null, "reset-and-join");
+            return Task.CompletedTask;
+        };
     }
 
     public int RetentionDays() { lock (_lock) return S.Settings.RetentionDays; }
