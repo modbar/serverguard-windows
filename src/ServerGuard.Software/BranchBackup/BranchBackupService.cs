@@ -75,7 +75,8 @@ public sealed class BranchBackupService(DistributionPointService dp, JoinService
     private State S => _state ??= JsonFile.Load<State>(_file) ?? new State();
     private void Save() => JsonFile.Save(_file, S);
 
-    public BranchBackupSettings Settings() { lock (_lock) return S.Settings; }
+    /// <summary>With the skip list filled in (the defaults when never set), so what the web edits and saves back keeps them.</summary>
+    public BranchBackupSettings Settings() { lock (_lock) return S.Settings with { SkipExtensions = S.Settings.Skip }; }
 
     public void Save(BranchBackupSettings settings, string actor)
     {

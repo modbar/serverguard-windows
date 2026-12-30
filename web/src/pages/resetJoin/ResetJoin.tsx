@@ -12,6 +12,8 @@ import { QueryError, fmtDate, useNotify } from '../../components/common'
 import { atLeast, dataDrive, inSubnet } from './helpers'
 import { ImageJoinDialog } from './ImageJoinDialog'
 import { WindowsImageCard } from './WindowsImage'
+import { RestoreAfterCheckbox } from '../backup/DeviceBackup'
+import { useDeviceBackups } from '../backup/backupData'
 
 const MIN_AGENT = '1.25.0'
 const MIN_IMAGE_AGENT = '1.27.0'
@@ -110,9 +112,12 @@ function ResetDialog({ s, disks, onClose, onStarted }: { s: AgentSummary; disks:
   const [noDrive, setNoDrive] = useState(false)
   const [typed, setTyped] = useState('')
   const drive = dataDrive(disks)
+  const { own } = useDeviceBackups(s)
+  const [restoreAfter, setRestoreAfter] = useState<boolean | null>(null)
+  const restore = !!own && (restoreAfter ?? !drive) // on by default when no data drive keeps the files
   const member = !!s.domain && s.domain.toUpperCase() !== 'WORKGROUP'
   const start = useMutation({
-    mutationFn: () => api.post<ResetJob>(`/api/agents/${s.id}/reset-and-join`, { branchId, confirmName: typed, noDataDriveOk: noDrive }),
+    mutationFn: () => api.post<ResetJob>(`/api/agents/${s.id}/reset-and-join`, { branchId, confirmName: typed, noDataDriveOk: noDrive, restoreBackup: restore }),
     onSuccess: onStarted,
   })
   const ready = branchId && typed.trim().toUpperCase() === s.machineName.toUpperCase() && (drive || noDrive) && !start.isPending
@@ -134,6 +139,7 @@ function ResetDialog({ s, disks, onClose, onStarted }: { s: AgentSummary; disks:
             <Typography variant="body2">4. {t('resetJoin.step4')} {member ? t('resetJoin.nameKeep', { name: s.machineName }) : t('resetJoin.nameNew')}</Typography>
           </Box>
           {!drive && <FormControlLabel control={<Checkbox checked={noDrive} onChange={e => setNoDrive(e.target.checked)} />} label={t('resetJoin.noDrive')} />}
+          <RestoreAfterCheckbox own={own} checked={restore} onChange={setRestoreAfter} />
           <TextField size="small" label={t('resetJoin.confirm', { machine: s.machineName })} value={typed} onChange={e => setTyped(e.target.value)}
             slotProps={{ htmlInput: { dir: 'ltr', autoComplete: 'off' } }} />
           {start.isError && <Alert severity="error">{start.error.message}</Alert>}

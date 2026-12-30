@@ -22,6 +22,7 @@ import {
 } from '../api'
 import { ConfirmDialog, CopyField, OuSelect, QueryError, fmtDate, useNotify } from '../components/common'
 import { ResetKitTab } from './resetJoin/ResetJoin'
+import { BranchBackupTab } from './backup/BranchBackupTab'
 
 export function JoinDevices() {
   const { t } = useTranslation()
@@ -35,11 +36,13 @@ export function JoinDevices() {
         <Tab label="ZeroTier" />
         <Tab label={t('join.tab.history')} />
         <Tab label={t('resetJoin.kit.title')} />
+        <Tab label={t('bb.tab')} />
       </Tabs>
       {tab === 0 && <Branches />}
       {tab === 1 && <ZeroTier />}
       {tab === 2 && <History />}
       {tab === 3 && <ResetKitTab />}
+      {tab === 4 && <BranchBackupTab />}
     </Stack>
   )
 }

@@ -66,7 +66,7 @@ function DpDialog({ branch, dp, onClose }: { branch: Branch; dp?: DpStatus; onCl
   const candidates = useQuery({ queryKey: ['dp-candidates', branch.id], queryFn: () => api.get<DpCandidate[]>(`/api/distribution-points/${branch.id}/candidates`) })
   const [f, setF] = useState<DpRequest>({
     agentId: dp?.agentId ?? '', drive: dp?.drive ?? '', quotaGb: dp?.quotaGb ?? 100, windowStart: dp?.windowStart ?? '22:00',
-    windowEnd: dp?.windowEnd ?? '06:00', speedMbit: dp?.speedMbit ?? 20, port: dp?.port ?? 8531,
+    windowEnd: dp?.windowEnd ?? '06:00', speedMbit: dp?.speedMbit ?? 20, port: dp?.port ?? 8531, backupQuotaGb: dp?.backupQuotaGb ?? 100,
   })
   const save = useMutation({
     mutationFn: () => api.put(`/api/distribution-points/${branch.id}`, f),
@@ -105,6 +105,8 @@ function DpDialog({ branch, dp, onClose }: { branch: Branch; dp?: DpStatus; onCl
             <TextField type="number" label={t('dp.quota')} value={f.quotaGb} onChange={e => setF({ ...f, quotaGb: num(e.target.value) })} slotProps={{ htmlInput: { min: 10 } }} fullWidth />
             <TextField type="number" label={t('dp.speed')} value={f.speedMbit} onChange={e => setF({ ...f, speedMbit: num(e.target.value) })} slotProps={{ htmlInput: { min: 0 } }} fullWidth />
           </Stack>
+          <TextField type="number" label={t('bb.dpQuota')} helperText={t('bb.dpQuotaHelp')} value={f.backupQuotaGb}
+            onChange={e => setF({ ...f, backupQuotaGb: num(e.target.value) })} slotProps={{ htmlInput: { min: 0 } }} />
           <Stack direction="row" spacing={2}>
             <TextField type="time" label={t('dp.windowStart')} value={f.windowStart} onChange={e => setF({ ...f, windowStart: e.target.value })} fullWidth />
             <TextField type="time" label={t('dp.windowEnd')} value={f.windowEnd} onChange={e => setF({ ...f, windowEnd: e.target.value })} fullWidth />

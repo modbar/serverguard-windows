@@ -21,6 +21,7 @@ import { ConfirmDialog, CopyField, fmtDate, useNotify } from '../components/comm
 import { RemoteConnect } from './RemoteSupport'
 import { ThreatGuide } from '../components/ThreatGuide'
 import { ResetJoinPanel } from './resetJoin/ResetJoin'
+import { DeviceBackupCard } from './backup/DeviceBackup'
 
 const IN_FLIGHT = new Set(['waiting', 'received'])
 const STATUS_COLOR = { waiting: 'default', received: 'info', done: 'success', failed: 'error', 'no-reply': 'warning' } as const
@@ -245,6 +246,7 @@ function AgentDialog({ id, manage, domainAdmin, activity, onClose }: { id: strin
                 {s && <QuietAlerts s={s} manage={manage} />}
                 {s && <InstallCode s={s} />}
                 {s && <ResetJoinPanel s={s} disks={d.report?.disks ?? []} canReset={domainAdmin} isServer={/server/i.test(s.os ?? '')} />}
+                {s && domainAdmin && <DeviceBackupCard s={s} canRestore={domainAdmin} isServer={/server/i.test(s.os ?? '')} />}
                 <PerformancePanel d={d} manage={manage} onClose={setCloseProg} />
               </Stack>
             )}

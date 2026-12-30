@@ -663,19 +663,32 @@ export interface WindowsImageView {
   state: WindowsImageState; isoName?: string | null; editions: ImageEdition[]; index?: number | null; edition?: string | null; version?: string | null
   language?: string | null; files: WindowsImageFile[]; error?: string | null; hasKey: boolean; updatedUtc?: string | null; updatedBy?: string | null
 }
-export interface ImageStartRequest { branchId: string; confirmName: string; noDataDriveOk: boolean; unsupportedHardwareOk: boolean; fromHqNow: boolean }
+export interface ImageStartRequest { branchId: string; confirmName: string; noDataDriveOk: boolean; unsupportedHardwareOk: boolean; fromHqNow: boolean; restoreBackup?: boolean }
 export type DpState = 'synced' | 'syncing' | 'off' | 'error' | 'doesNotFit'
 /** A branch's distribution point (agent 1.26+). */
 export interface DpStatus {
   branchId: string; branch: string; agentId: string; device: string; state: DpState; held: number; wanted: number; bytesUsed: number; wantedBytes: number
   quotaBytes: number; freeBytes?: number | null; lastSyncUtc?: string | null; seenUtc?: string | null; lastError?: string | null; fallbacks7d: number
-  waiting: string[]; drive: string; quotaGb: number; windowStart: string; windowEnd: string; speedMbit: number; port: number
+  waiting: string[]; drive: string; quotaGb: number; windowStart: string; windowEnd: string; speedMbit: number; port: number; backupQuotaGb?: number
 }
 export interface DpCandidate {
   agentId: string; machine: string; version?: string | null; online: boolean; ip?: string | null; disks: { name: string; totalBytes: number; freeBytes: number }[]
   supported: boolean
 }
-export interface DpRequest { agentId: string; drive: string; quotaGb: number; windowStart: string; windowEnd: string; speedMbit: number; port: number }
+export interface DpRequest { agentId: string; drive: string; quotaGb: number; windowStart: string; windowEnd: string; speedMbit: number; port: number; backupQuotaGb: number }
+
+/** Branch backup (agent 1.27+): settings, one set per branch PC, its snapshots. The set's key never reaches the web. */
+export interface BranchBackupSettings {
+  enabled: boolean; retentionDays: number; windowStart: string; windowEnd: string; maxFileGb: number
+  skipExtensions?: string[] | null; hqQuotaGb: number; branchSpeedMbit?: Record<string, number> | null
+}
+export interface BackupSnapshotView { id: string; at: string; files: number; bytes: number }
+export type BackupSetState = 'ok' | 'late' | 'error' | 'old-home'
+export interface BackupSetView {
+  id: string; machine: string; branchId: string; branch: string; home: 'dp' | 'hq'; dpAgentId?: string | null; createdUtc: string
+  lastUtc?: string | null; files: number; bytes: number; storeBytes: number; lastError?: string | null; full: boolean; state: BackupSetState
+  snapshots: BackupSnapshotView[]
+}
 export interface ResetKitSettings { anyDeskPackageId?: string | null; zeroTierPackageId?: string | null }
 
 export interface SoftwarePackage {

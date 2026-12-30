@@ -5,6 +5,8 @@ import { Alert, Box, Button, Checkbox, Dialog, DialogActions, DialogContent, Dia
 import { api, type AgentSummary, type Branch, type DpStatus, type ImageStartRequest, type ResetJob, type WindowsImageView } from '../../api'
 import { QueryError } from '../../components/common'
 import { dataDrive, inSubnet } from './helpers'
+import { RestoreAfterCheckbox } from '../backup/DeviceBackup'
+import { useDeviceBackups } from '../backup/backupData'
 
 /** Windows 11 is build 22000 and later (its hardware rules: TPM 2.0 and Secure Boot). */
 const isWindows11 = (version?: string | null) => Number((version ?? '').split('.')[2] ?? 0) >= 22000
@@ -24,12 +26,15 @@ export function ImageJoinDialog({ s, disks, image, onClose, onStarted }: {
   const [hqNow, setHqNow] = useState(false)
   const [typed, setTyped] = useState('')
   const drive = dataDrive(disks)
+  const { own } = useDeviceBackups(s)
+  const [restoreAfter, setRestoreAfter] = useState<boolean | null>(null)
+  const restore = !!own && (restoreAfter ?? !drive) // on by default when no data drive keeps the files
   const member = !!s.domain && s.domain.toUpperCase() !== 'WORKGROUP'
   const win11 = isWindows11(image.version)
   const hasDp = (dps.data ?? []).some(d => d.branchId === branchId)
   const start = useMutation({
     mutationFn: () => api.post<ResetJob>(`/api/agents/${s.id}/image-and-join`, {
-      branchId, confirmName: typed, noDataDriveOk: noDrive, unsupportedHardwareOk: hardware, fromHqNow: hasDp && hqNow,
+      branchId, confirmName: typed, noDataDriveOk: noDrive, unsupportedHardwareOk: hardware, fromHqNow: hasDp && hqNow, restoreBackup: restore,
     } satisfies ImageStartRequest),
     onSuccess: onStarted,
   })
@@ -58,6 +63,7 @@ export function ImageJoinDialog({ s, disks, image, onClose, onStarted }: {
           <Alert severity="info">{t('image.dialog.language', { language: image.language })}</Alert>
           {!image.hasKey && <Alert severity="warning">{t('image.noKey')}</Alert>}
           {!drive && <FormControlLabel control={<Checkbox checked={noDrive} onChange={e => setNoDrive(e.target.checked)} />} label={t('resetJoin.noDrive')} />}
+          <RestoreAfterCheckbox own={own} checked={restore} onChange={setRestoreAfter} />
           {win11 && (
             <FormControlLabel control={<Checkbox checked={hardware} onChange={e => setHardware(e.target.checked)} />} label={t('image.dialog.hardware')} />
           )}

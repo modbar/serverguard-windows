@@ -262,6 +262,18 @@ public class BranchBackupServiceTests : DistributionPointFixture
     }
 
     [Fact]
+    public void Settings_ShowDefaultSkipList()
+    {
+        // The web edits the list it is given: the defaults must be in it, or a save would drop them. A server that never saved:
+        File.Delete(Infrastructure.Storage.JsonFile.PathOf("branch-backup", "sets.json"));
+        var fresh = new BranchBackupService(Dp, Join, Agents, Secrets, Alerts, Clock);
+        Assert.Equal([".iso", ".vhd", ".vhdx", ".tmp", ".ost"], fresh.Settings().SkipExtensions);
+        _svc.Save(_svc.Settings() with { SkipExtensions = [] }, "admin");
+        Assert.Empty(_svc.Settings().SkipExtensions!);
+        Assert.Empty(_svc.Settings().Skip);
+    }
+
+    [Fact]
     public async Task Key_NeverInViews()
     {
         var (_, c) = await WithDp();
