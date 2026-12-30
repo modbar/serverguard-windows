@@ -85,5 +85,6 @@ public static class ResetJoinRules
 {
     /// <summary>The reset commands are queued only by their own SuperAdmin endpoints (confirmation, token, job), never as plain commands.</summary>
     public static bool AllowedOnGenericEndpoint(string type) =>
-        type is not (Agents.AgentCommandTypes.ResetAndJoin or Agents.AgentCommandTypes.RetryJoin or Agents.AgentCommandTypes.ImageAndJoin);
+        type is not (Agents.AgentCommandTypes.ResetAndJoin or Agents.AgentCommandTypes.RetryJoin or Agents.AgentCommandTypes.ImageAndJoin
+        or Agents.AgentCommandTypes.BackupRestore);
 }

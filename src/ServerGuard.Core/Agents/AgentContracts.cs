@@ -137,12 +137,14 @@ public static class AgentCommandTypes
     /// <summary>Install a fresh Windows from the server's image on the OS partition and come back joined (argument: job id, then
     /// "|no-data-drive-ok", "|unsupported-hw-ok", "|hq-now" as set). Only queued by its SuperAdmin endpoint.</summary>
     public const string ImageAndJoin = "image-and-join";
+    /// <summary>Restore a branch backup snapshot into C:\Restored-{date} (argument: setId|snapshotId|user).</summary>
+    public const string BackupRestore = "backup-restore";
 
     public static readonly IReadOnlyList<string> Repairs = [RepairSystem, RepairWindowsUpdate, CleanDisk, RepairPrinter, RepairNetwork];
 
     public static readonly IReadOnlySet<string> All = new HashSet<string>(
         [Restart, Shutdown, Message, DefenderQuickScan, DefenderFullScan, DefenderUpdate, GpUpdate, Inventory, TimeResync, CloseProgram, .. Repairs,
-         RemoveThreats, Isolate, Unisolate, ResetAndJoin, RetryJoin, ImageAndJoin]);
+         RemoveThreats, Isolate, Unisolate, ResetAndJoin, RetryJoin, ImageAndJoin, BackupRestore]);
 }
 
 /// <summary>Which agent version can take which command (newer verbs are refused for older agents instead of failing on the PC).</summary>
@@ -154,12 +156,15 @@ public static class AgentFeatures
     public const string MinDistributionPoint = "1.26.0";
     /// <summary>Install a fresh Windows from the server's image (temporary partition + WinPE).</summary>
     public const string MinImageInstall = "1.27.0";
+    /// <summary>Branch backup: the nightly backup of the users' folders, and restores.</summary>
+    public const string MinBranchBackup = "1.27.0";
 
     private static readonly HashSet<string> ThreatResponse = [AgentCommandTypes.RemoveThreats, AgentCommandTypes.Isolate, AgentCommandTypes.Unisolate];
     private static readonly HashSet<string> ResetJoin = [AgentCommandTypes.ResetAndJoin, AgentCommandTypes.RetryJoin];
 
     public static string MinimumFor(string commandType) =>
         commandType == AgentCommandTypes.ImageAndJoin ? MinImageInstall
+        : commandType == AgentCommandTypes.BackupRestore ? MinBranchBackup
         : ResetJoin.Contains(commandType) ? MinResetJoin : ThreatResponse.Contains(commandType) ? MinThreatResponse : "0.0.0";
 
     public static bool Supports(string? agentVersion, string commandType) =>
