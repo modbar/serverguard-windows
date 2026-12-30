@@ -67,6 +67,8 @@ public sealed class DistributionPointService(
     public Func<Guid, IReadOnlyList<Guid>> BackupSetsFor { get; set; } = _ => [];
     /// <summary>What the DP reported it holds of each backup set; set at startup.</summary>
     public Action<Guid, IReadOnlyList<DpBackupSetState>> OnBackupState { get; set; } = (_, _) => { };
+    /// <summary>How long the DP keeps branch backups; set at startup.</summary>
+    public Func<int> BackupRetentionDays { get; set; } = () => Core.Backup.BranchBackupRules.DefaultRetentionDays;
     public static readonly TimeSpan MaxWait = TimeSpan.FromHours(36);
     private readonly string _file = JsonFile.PathOf("distribution", "distribution-points.json");
     private readonly Lock _lock = new();
@@ -185,7 +187,7 @@ public sealed class DistributionPointService(
         var key = secrets.Unprotect(dp.ProtectedTicketKey)
             ?? throw new InvalidOperationException("The distribution point's ticket key cannot be read on this server: set the distribution point again.");
         return new(dp.BranchId, dp.Drive, dp.QuotaGb * (1L << 30), dp.WindowStart, dp.WindowEnd, dp.SpeedMbit, dp.Port, key, b.Subnets,
-            dp.BackupQuotaGb * (1L << 30), BackupSetsFor(agentId));
+            dp.BackupQuotaGb * (1L << 30), BackupSetsFor(agentId), BackupRetentionDays());
     }
 
     // ---------------- content ----------------

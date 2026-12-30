@@ -53,6 +53,7 @@ public static class SoftwareModule
             // Branch backup: the sets the DP keeps and what it holds (resolved late: branch backup needs the DP service).
             dp.BackupSetsFor = id => sp.GetService<BranchBackup.BranchBackupService>()?.SetsForDp(id) ?? [];
             dp.OnBackupState = (id, held) => sp.GetService<BranchBackup.BranchBackupService>()?.DpHolds(id, held);
+            dp.BackupRetentionDays = () => sp.GetService<BranchBackup.BranchBackupService>()?.RetentionDays() ?? Core.Backup.BranchBackupRules.DefaultRetentionDays;
             return dp;
         });
         services.AddSingleton(sp =>

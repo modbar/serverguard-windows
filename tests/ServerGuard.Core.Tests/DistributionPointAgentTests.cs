@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using ServerGuard.Agent.Distribution;
 using ServerGuard.Core.Distribution;
+using ServerGuard.Core.Backup;
 
 namespace ServerGuard.Core.Tests;
 
@@ -362,7 +363,7 @@ public sealed class DistributionPointAgentTests : IDisposable
             if (folder is not null && System.IO.Directory.Exists(folder)) System.IO.Directory.Delete(folder, true);
             return Task.CompletedTask;
         }
-        public void StartServer(string prefix, DpStore store, Func<DpAgentSettings?> settings) { Calls.Add("start " + prefix); ServerSettings = settings; }
+        public void StartServer(string prefix, DpStore store, Func<DpAgentSettings?> settings, Func<BranchBackupStore?> backup) { Calls.Add("start " + prefix); ServerSettings = settings; }
         public void StopServer() => Calls.Add("stop");
         public long FreeBytes(string folder) => 500 * Gb;
     }

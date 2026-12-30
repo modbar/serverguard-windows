@@ -12,7 +12,8 @@ public interface IDpHost
     Task<string?> ApplyAsync(int port, IReadOnlyList<string> subnets, string thumbprint, string folder, CancellationToken ct);
     /// <summary>Undoes <see cref="ApplyAsync"/> for the port; deletes the folder when given.</summary>
     Task RemoveAsync(int port, string? folder, CancellationToken ct);
-    void StartServer(string prefix, DpStore store, Func<DpAgentSettings?> settings);
+    /// <param name="backup">The branch backup store for the current settings (null while the DP keeps no backups).</param>
+    void StartServer(string prefix, DpStore store, Func<DpAgentSettings?> settings, Func<Core.Backup.BranchBackupStore?> backup);
     void StopServer();
     long FreeBytes(string folder);
 }
@@ -47,7 +48,12 @@ public sealed class DistributionPointManager(IDpHost host, string stateDir, Func
         Path.Combine(AgentConfig.DataDirectory, "distribution"), d => d.TrimEnd('\\') + @"\ServerGuard-DP",
         () => TimeOnly.FromDateTime(DateTime.Now), () => DateTimeOffset.UtcNow) { }
 
-    private static string KeyOf(DpAgentSettings s) => JsonSerializer.Serialize(s);
+    /// <summary>The settings a sync pass depends on: a new backup set does not restart the pass.</summary>
+    private static string KeyOf(DpAgentSettings s) => JsonSerializer.Serialize(s with { BackupSets = null });
+
+    /// <summary>{dpFolder}\backup: inherits the folder's SYSTEM + Administrators ACL.</summary>
+    private Core.Backup.BranchBackupStore? BackupStore(DpAgentSettings? s, string folder) => s is not { BackupQuotaBytes: > 0 } ? null
+        : new(Path.Combine(folder, "backup"), utcNow, () => host.FreeBytes(folder), s.BackupQuotaBytes, s.BackupRetentionDays);
 
     private Applied? LoadApplied()
     {
@@ -107,15 +113,26 @@ public sealed class DistributionPointManager(IDpHost host, string stateDir, Func
             AgentLog.Write($"Branch distribution point on port {s.Port}, folder {folder}.");
         }
         var store = new DpStore(folder);
-        try { host.StartServer($"https://+:{s.Port}/sg-dp/", store, () => _settings); }
+        try { host.StartServer($"https://+:{s.Port}/sg-dp/", store, () => _settings, () => BackupStore(_settings, folder)); }
         catch (System.Net.HttpListenerException ex) { await ReportError(report, $"Port {s.Port}: {ex.Message}", ct); return; }
         lock (_lock) { _store = store; _thumb = thumb; _folder = folder; }
+        var backup = BackupStore(s, folder);
+        try { (backup ?? new Core.Backup.BranchBackupStore(Path.Combine(folder, "backup"), utcNow, () => 0, 0)).DeleteSetsExcept((s.BackupSets ?? []).ToHashSet()); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { AgentLog.Write($"Distribution point: backup sets not cleaned: {ex.Message}"); }
         if (DpRules.InWindow(localTime(), s.WindowStart, s.WindowEnd)) await PassAsync(s, store, folder, contents, source, ct);
         await report(Current(store, folder, thumb), ct);
     }
 
     private DpStateReport Current(DpStore store, string folder, string thumb) =>
-        new([.. store.Held().Keys.Order(StringComparer.Ordinal)], store.BytesUsed(), host.FreeBytes(folder), _lastPass?.LastSyncUtc, _lastPass?.LastError, thumb);
+        new([.. store.Held().Keys.Order(StringComparer.Ordinal)], store.BytesUsed(), host.FreeBytes(folder), _lastPass?.LastSyncUtc, _lastPass?.LastError, thumb,
+            BackupState(folder));
+
+    private IReadOnlyList<DpBackupSetState>? BackupState(string folder)
+    {
+        var b = new Core.Backup.BranchBackupStore(Path.Combine(folder, "backup"), utcNow, () => 0, 0);
+        try { return [.. b.Sets().Select(set => new DpBackupSetState(set, b.Snapshots(set).Count, b.SetBytes(set)))]; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+    }
 
     private async Task PassAsync(DpAgentSettings s, DpStore store, string folder, Func<CancellationToken, Task<IReadOnlyList<DpContentItem>>> contents,
         IDpSource source, CancellationToken ct)

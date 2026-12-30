@@ -347,6 +347,7 @@ public sealed class BranchBackupService(DistributionPointService dp, JoinService
     {
         point.BackupSetsFor = SetsForDp;
         point.OnBackupState = DpHolds;
+        point.BackupRetentionDays = RetentionDays;
         if (resets is null) return;
         resets.CurrentBackupSet = CurrentSetOf;
         resets.OnCompletedRestore = (agent, set) =>

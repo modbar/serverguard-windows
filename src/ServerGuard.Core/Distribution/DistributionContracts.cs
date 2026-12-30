@@ -7,7 +7,7 @@ public sealed record PackageSource(string Url, string Ticket, string Thumbprint)
 /// <summary>What the distribution point PC must do (agent 1.26+). Null from the server = this PC is no distribution point.</summary>
 public sealed record DpAgentSettings(
     Guid BranchId, string Drive, long QuotaBytes, TimeOnly WindowStart, TimeOnly WindowEnd, int SpeedMbit, int Port, string TicketKey,
-    IReadOnlyList<string> Subnets, long BackupQuotaBytes = 0, IReadOnlyList<Guid>? BackupSets = null);
+    IReadOnlyList<string> Subnets, long BackupQuotaBytes = 0, IReadOnlyList<Guid>? BackupSets = null, int BackupRetentionDays = 14);
 
 /// <summary>One file the distribution point should hold, by SHA-256.</summary>
 public sealed record DpContentItem(string Sha256, long Size, string Kind, string Name);

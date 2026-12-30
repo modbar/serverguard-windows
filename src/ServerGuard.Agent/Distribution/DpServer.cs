@@ -6,8 +6,8 @@ namespace ServerGuard.Agent.Distribution;
 
 /// <summary>The distribution point's file server (http.sys via HttpListener): at most 4 transfers at once, the rest get 503 so the
 /// branch PC asks again later.</summary>
-public sealed class DpServer(Func<DpAgentSettings?> settings, DpStore store, TimeProvider clock, Func<Stream, Stream, CancellationToken, Task>? copy = null)
-    : IDisposable
+public sealed class DpServer(Func<DpAgentSettings?> settings, DpStore store, TimeProvider clock, Func<Stream, Stream, CancellationToken, Task>? copy = null,
+    Func<Core.Backup.BranchBackupStore?>? backup = null) : IDisposable
 {
     private readonly SemaphoreSlim _slots = new(DpRules.MaxTransfers, DpRules.MaxTransfers);
     private HttpListener? _listener;
@@ -53,10 +53,22 @@ public sealed class DpServer(Func<DpAgentSettings?> settings, DpStore store, Tim
         var res = ctx.Response;
         try
         {
-            if (ctx.Request.HttpMethod != "GET" || settings() is not { } s) { res.StatusCode = 404; return; }
+            var path = ctx.Request.Url?.AbsolutePath ?? "";
+            var isBackup = path.StartsWith(DpBackupHandler.Prefix, StringComparison.Ordinal);
+            if ((ctx.Request.HttpMethod != "GET" && !isBackup) || settings() is not { } s) { res.StatusCode = 404; return; }
             if (!await _slots.WaitAsync(0, ct)) { res.StatusCode = 503; res.Headers["Retry-After"] = "60"; return; }
             try
             {
+                if (isBackup)
+                {
+                    var r = DpBackupHandler.Parse(ctx.Request.HttpMethod, path, ctx.Request.Headers["X-SG-Ticket"], s.TicketKey, clock.GetUtcNow(), s.BackupSets ?? []);
+                    if (r.Status != 200 || backup?.Invoke() is not { } bs) { res.StatusCode = r.Status != 200 ? r.Status : 404; return; }
+                    if (r.Write && ctx.Request.ContentLength64 < 0) { res.StatusCode = 411; return; }
+                    res.StatusCode = 200; // a GET writes its body with 200; any other answer is set before anything is written
+                    var status = await DpBackupHandler.ServeAsync(r, ctx.Request.InputStream, ctx.Request.ContentLength64, bs, res.OutputStream, ct);
+                    if (status != 200 || r.Method != "GET") res.StatusCode = status;
+                    return;
+                }
                 var d = DpRequestHandler.Decide(ctx.Request.Url?.AbsolutePath ?? "", ctx.Request.Headers["X-SG-Ticket"], ctx.Request.Headers["Range"],
                     s.TicketKey, store, clock.GetUtcNow());
                 res.StatusCode = d.Status;

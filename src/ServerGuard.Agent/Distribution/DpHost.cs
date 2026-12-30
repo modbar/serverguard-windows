@@ -71,11 +71,11 @@ public sealed class DpHost : IDpHost
         foreach (var c in store.Certificates.Find(X509FindType.FindBySubjectDistinguishedName, Subject, false)) store.Remove(c);
     }
 
-    public void StartServer(string prefix, DpStore store, Func<DpAgentSettings?> settings)
+    public void StartServer(string prefix, DpStore store, Func<DpAgentSettings?> settings, Func<Core.Backup.BranchBackupStore?> backup)
     {
         if (_server?.IsRunning == true && _server.Prefix == prefix) return;
         _server?.Dispose();
-        _server = new DpServer(settings, store, TimeProvider.System);
+        _server = new DpServer(settings, store, TimeProvider.System, backup: backup);
         _server.Start(prefix);
     }
 
