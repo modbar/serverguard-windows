@@ -13,7 +13,6 @@ import EditIcon from '@mui/icons-material/Edit'
 import DeleteIcon from '@mui/icons-material/DeleteOutline'
 import CheckIcon from '@mui/icons-material/CheckCircle'
 import ErrorIcon from '@mui/icons-material/Error'
-import { DpCell } from './distribution/DistributionPoint'
 import DownloadIcon from '@mui/icons-material/Download'
 import {
   api, vpnDevices, type Branch, type BranchConnection, type BranchRequest, type JoinCommands, type JoinRecord, type VpnDevice, type ZeroTierInfo, type ZtMember,
@@ -21,35 +20,52 @@ import {
   type DpStatus,
 } from '../api'
 import { ConfirmDialog, CopyField, OuSelect, QueryError, fmtDate, useNotify } from '../components/common'
+import { useNavigate } from 'react-router-dom'
 import { ResetKitTab } from './resetJoin/ResetJoin'
-import { BranchBackupTab } from './backup/BranchBackupTab'
+import { BranchDevicesTab } from './distribution/BranchDevicesTab'
+import { WithSteps } from '../components/StepsPanel'
+import { useSteps } from '../components/steps'
+
+const TAB = { branches: 0, devices: 1, reset: 2, zerotier: 3, history: 4 } as const
 
 export function JoinDevices() {
   const { t } = useTranslation()
-  const [tab, setTab] = useState(0)
+  const navigate = useNavigate()
+  const [tab, setTab] = useState<number>(TAB.branches)
+  const go = (n: number) => () => setTab(n)
+  const toDevices = () => navigate('/devices')
+  const steps = [
+    useSteps('join.steps.branches', { 1: [t('steps.go.devices'), go(TAB.devices)], 2: [t('steps.go.zerotier'), go(TAB.zerotier)] }),
+    useSteps('join.steps.devices', { 0: [t('steps.go.branches'), go(TAB.branches)] }),
+    useSteps('join.steps.reset', { 2: [t('steps.go.pcs'), toDevices] }),
+    useSteps('join.steps.zerotier', { 2: [t('steps.go.branches'), go(TAB.branches)] }),
+    useSteps('join.steps.history'),
+  ]
   return (
     <Stack spacing={2}>
       <Typography variant="h5" fontWeight={700}>{t('nav.join')}</Typography>
       <Alert severity="info">{t('join.intro')}</Alert>
-      <Tabs value={tab} onChange={(_, v) => setTab(v)} variant="scrollable">
+      <Tabs value={tab} onChange={(_, v: number) => setTab(v)} variant="scrollable">
         <Tab label={t('join.tab.branches')} />
+        <Tab label={t('bd.tab')} />
+        <Tab label={t('resetJoin.flow.tab')} />
         <Tab label="ZeroTier" />
         <Tab label={t('join.tab.history')} />
-        <Tab label={t('resetJoin.kit.title')} />
-        <Tab label={t('bb.tab')} />
       </Tabs>
-      {tab === 0 && <Branches />}
-      {tab === 1 && <ZeroTier />}
-      {tab === 2 && <History />}
-      {tab === 3 && <ResetKitTab />}
-      {tab === 4 && <BranchBackupTab />}
+      <WithSteps steps={steps[tab]}>
+        {tab === TAB.branches && <Branches onDevices={go(TAB.devices)} />}
+        {tab === TAB.devices && <BranchDevicesTab />}
+        {tab === TAB.reset && <ResetKitTab />}
+        {tab === TAB.zerotier && <ZeroTier />}
+        {tab === TAB.history && <History />}
+      </WithSteps>
     </Stack>
   )
 }
 
 // ---------------- branches ----------------
 
-function Branches() {
+function Branches({ onDevices }: { onDevices: () => void }) {
   const { t } = useTranslation()
   const qc = useQueryClient()
   const notify = useNotify()
@@ -72,7 +88,7 @@ function Branches() {
           <Table size="small">
             <TableHead><TableRow>
               <TableCell>{t('join.branch')}</TableCell><TableCell>{t('join.nextName')}</TableCell><TableCell>OU</TableCell>
-              <TableCell>{t('join.network')}</TableCell><TableCell>{t('dp.title')}</TableCell><TableCell>{t('join.joined')}</TableCell><TableCell />
+              <TableCell>{t('join.network')}</TableCell><TableCell>{t('bd.column')}</TableCell><TableCell>{t('join.joined')}</TableCell><TableCell />
             </TableRow></TableHead>
             <TableBody>
               {(branches.data ?? []).map(b => (
@@ -88,7 +104,17 @@ function Branches() {
                     {b.devices > 0 && <Typography variant="caption" color={b.online > 0 ? 'success.main' : 'error.main'} display="block">
                       {t('join.onlineOf', { online: b.online, total: b.devices })}</Typography>}
                   </TableCell>
-                  <TableCell><DpCell branch={b} dp={dps.data?.find(d => d.branchId === b.id)} /></TableCell>
+                  <TableCell>
+                    {(() => {
+                      const dp = dps.data?.find(d => d.branchId === b.id)
+                      return (
+                        <Tooltip title={t('bd.open')}>
+                          <Chip size="small" clickable onClick={onDevices} variant={dp ? 'filled' : 'outlined'} color={dp ? 'primary' : 'default'}
+                            label={dp ? <span dir="ltr">{dp.device}</span> : t('bd.noDevice')} />
+                        </Tooltip>
+                      )
+                    })()}
+                  </TableCell>
                   <TableCell>{b.joined}</TableCell>
                   <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
                     <Button size="small" startIcon={<TerminalIcon />} onClick={() => setCommands(b)}>{t('join.howTo')}</Button>

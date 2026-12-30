@@ -7,7 +7,8 @@ import {
 } from '@mui/material'
 import RestartAltIcon from '@mui/icons-material/RestartAlt'
 import InstallDesktopIcon from '@mui/icons-material/InstallDesktop'
-import { api, type AgentSummary, type Branch, type PackageSummary, type ResetJob, type ResetJobState, type ResetKitSettings, type WindowsImageView } from '../../api'
+import CheckCircleIcon from '@mui/icons-material/CheckCircle'
+import { api, type AgentSummary, type Branch, type PackageSummary, type ResetJob, type ResetJobState, type ResetKitSettings, type SystemInfo, type WindowsImageView } from '../../api'
 import { QueryError, fmtDate, useNotify } from '../../components/common'
 import { atLeast, dataDrive, inSubnet } from './helpers'
 import { ImageJoinDialog } from './ImageJoinDialog'
@@ -160,6 +161,7 @@ export function ResetKitTab() {
   const qc = useQueryClient()
   const kit = useQuery({ queryKey: ['reset-kit'], queryFn: () => api.get<ResetKitSettings>('/api/join/reset-kit') })
   const packages = useQuery({ queryKey: ['sc'], queryFn: () => api.get<PackageSummary[]>('/api/software') })
+  const info = useQuery({ queryKey: ['system-info'], queryFn: () => api.get<SystemInfo>('/api/system/info') })
   const jobs = useQuery({ queryKey: ['reset-jobs'], queryFn: () => api.get<ResetJob[]>('/api/reset-jobs'), refetchInterval: 30_000 })
   const ready = (packages.data ?? []).map(p => p.package).filter(p => p.ready)
   const pick = (re: RegExp) => ready.find(p => re.test(p.name))?.id ?? ''
@@ -179,15 +181,31 @@ export function ResetKitTab() {
     </TextField>
   )
 
+  const flow = t('resetJoin.flow.steps', { returnObjects: true }) as unknown
   return (
     <Stack spacing={2}>
-      <WindowsImageCard />
+      <Card variant="outlined">
+        <CardContent>
+          <Typography fontWeight={600} gutterBottom>{t('resetJoin.flow.title')}</Typography>
+          <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>{t('resetJoin.flow.intro')}</Typography>
+          <Box component="ol" sx={{ m: 0, paddingInlineStart: 2.5 }}>
+            {(Array.isArray(flow) ? (flow as string[]) : []).map(x => <Typography component="li" variant="body2" key={x} sx={{ mb: 0.5 }}>{x}</Typography>)}
+          </Box>
+        </CardContent>
+      </Card>
       <Card variant="outlined">
         <CardContent>
           <Typography fontWeight={600} gutterBottom>{t('resetJoin.kit.title')}</Typography>
           <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>{t('resetJoin.kit.intro')}</Typography>
           {kit.isError && <QueryError error={kit.error} />}
           {packages.isError && <QueryError error={packages.error} />}
+          <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', flexWrap: 'wrap', mb: 2, p: 1.5, borderRadius: 1, bgcolor: 'action.hover' }}>
+            <CheckCircleIcon color="success" fontSize="small" />
+            <Typography variant="body2" fontWeight={600}>{t('resetJoin.kit.agent', { version: (info.data?.version ?? '').split('.').slice(0, 3).join('.') })}</Typography>
+            <Typography variant="body2" color="text.secondary">
+              {t('resetJoin.kit.agentHelp')} <Box component="span" dir="ltr" sx={{ unicodeBidi: 'isolate', fontFamily: 'Consolas, monospace' }}>{window.location.origin}</Box>
+            </Typography>
+          </Box>
           <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2} alignItems={{ sm: 'center' }}>
             {select(t('resetJoin.kit.anydesk'), anyValue, setAny)}
             {select(t('resetJoin.kit.zerotier'), ztValue, setZt)}
@@ -196,6 +214,7 @@ export function ResetKitTab() {
           <Alert severity="info" sx={{ mt: 2 }}>{t('resetJoin.kit.license')}</Alert>
         </CardContent>
       </Card>
+      <WindowsImageCard />
       <Card variant="outlined">
         <CardContent>
           <Typography fontWeight={600} gutterBottom>{t('resetJoin.kit.jobs')}</Typography>

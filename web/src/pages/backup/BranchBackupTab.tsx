@@ -12,13 +12,12 @@ import { backupStateColor } from './backupData'
 
 const num = (v: string) => (v === '' ? 0 : Number(v))
 
-/** Join devices → Branch backup: nightly backup of the branch PCs' users' folders, encrypted on the PC. */
-export function BranchBackupTab() {
-  const { t, i18n } = useTranslation()
+/** Branch devices → the branch backup settings: nightly backup of the branch PCs' users' folders, encrypted on the PC. */
+export function BackupSettingsCard() {
+  const { t } = useTranslation()
   const qc = useQueryClient()
   const notify = useNotify()
   const settings = useQuery({ queryKey: ['bb-settings'], queryFn: () => api.get<BranchBackupSettings>('/api/branch-backup/settings') })
-  const sets = useQuery({ queryKey: ['bb-sets'], queryFn: () => api.get<BackupSetView[]>('/api/branch-backup/sets'), refetchInterval: 60_000 })
   const branches = useQuery({ queryKey: ['join-branches'], queryFn: () => api.get<Branch[]>('/api/join/branches') })
   const dps = useQuery({ queryKey: ['dp'], queryFn: () => api.get<DpStatus[]>('/api/distribution-points') })
   const [f, setF] = useState<BranchBackupSettings | null>(null)
@@ -26,28 +25,24 @@ export function BranchBackupTab() {
   useEffect(() => {
     if (settings.data && !f) { setF(settings.data); setSkip((settings.data.skipExtensions ?? []).join(' ')) }
   }, [settings.data, f])
-  const [del, setDel] = useState<BackupSetView | null>(null)
   const save = useMutation({
     mutationFn: () => api.put<BranchBackupSettings>('/api/branch-backup/settings', {
       ...f, skipExtensions: skip.split(/[\s,;]+/).filter(Boolean),
     }),
     onSuccess: d => { setF(d); qc.setQueryData(['bb-settings'], d); notify(t('bb.saved')) },
   })
-  const remove = useMutation({
-    mutationFn: (id: string) => api.del(`/api/branch-backup/sets/${id}`),
-    onSuccess: () => { setDel(null); void qc.invalidateQueries({ queryKey: ['bb-sets'] }) }, onError: e => notify(e.message, 'error'),
-  })
   const hqBranches = (branches.data ?? []).filter(b => !dps.data?.some(d => d.branchId === b.id))
   const speed = (id: string) => f?.branchSpeedMbit?.[id] ?? 10
 
   return (
-    <Stack spacing={2} sx={{ mt: 2 }}>
+    <Stack spacing={2}>
       {settings.isError && <QueryError error={settings.error} />}
-      <Typography variant="body2" color="text.secondary">{t('bb.intro')}</Typography>
       {f && (
         <Card variant="outlined">
           <CardContent>
             <Stack spacing={2}>
+              <Typography fontWeight={600}>{t('bb.settingsTitle')}</Typography>
+              <Typography variant="body2" color="text.secondary">{t('bb.intro')}</Typography>
               <FormControlLabel control={<Switch checked={f.enabled} onChange={e => setF({ ...f, enabled: e.target.checked })} />} label={t('bb.enabled')} />
               <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
                 <TextField size="small" type="number" label={t('bb.retention')} value={f.retentionDays} onChange={e => setF({ ...f, retentionDays: num(e.target.value) })}
@@ -75,18 +70,6 @@ export function BranchBackupTab() {
                   </Stack>
                 </Box>
               )}
-              {(dps.data?.length ?? 0) > 0 && (
-                <Box>
-                  <Typography variant="body2" fontWeight={600}>{t('bb.dpSpace')}</Typography>
-                  <Typography variant="caption" color="text.secondary">{t('bb.dpSpaceHelp')}</Typography>
-                  <Stack direction="row" spacing={1} sx={{ mt: 1, flexWrap: 'wrap', rowGap: 1 }}>
-                    {dps.data!.map(d => (
-                      <Chip key={d.branchId} size="small" variant="outlined"
-                        label={`${d.branch}: ${(d.backupQuotaGb ?? 100) > 0 ? `${d.backupQuotaGb ?? 100} GB` : t('bb.dpSpaceOff')}`} />
-                    ))}
-                  </Stack>
-                </Box>
-              )}
               {save.isError && <Alert severity="error">{save.error.message}</Alert>}
               <Box><Button variant="contained" onClick={() => save.mutate()} disabled={save.isPending}>{t('common.save')}</Button></Box>
             </Stack>
@@ -94,6 +77,24 @@ export function BranchBackupTab() {
         </Card>
       )}
 
+    </Stack>
+  )
+}
+
+/** Every backup set: its PC, branch, home, last night and state, with delete. */
+export function BackupSetsTable() {
+  const { t, i18n } = useTranslation()
+  const qc = useQueryClient()
+  const notify = useNotify()
+  const sets = useQuery({ queryKey: ['bb-sets'], queryFn: () => api.get<BackupSetView[]>('/api/branch-backup/sets'), refetchInterval: 60_000 })
+  const [del, setDel] = useState<BackupSetView | null>(null)
+  const remove = useMutation({
+    mutationFn: (id: string) => api.del(`/api/branch-backup/sets/${id}`),
+    onSuccess: () => { setDel(null); void qc.invalidateQueries({ queryKey: ['bb-sets'] }) }, onError: e => notify(e.message, 'error'),
+  })
+  return (
+    <Stack spacing={1}>
+      <Typography fontWeight={600}>{t('bb.allSets')}</Typography>
       {sets.isError && <QueryError error={sets.error} />}
       <TableContainer>
         <Table size="small">
