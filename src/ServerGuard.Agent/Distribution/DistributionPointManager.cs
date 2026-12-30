@@ -52,8 +52,21 @@ public sealed class DistributionPointManager(IDpHost host, string stateDir, Func
     private static string KeyOf(DpAgentSettings s) => JsonSerializer.Serialize(s with { BackupSets = null });
 
     /// <summary>{dpFolder}\backup: inherits the folder's SYSTEM + Administrators ACL.</summary>
-    private Core.Backup.BranchBackupStore? BackupStore(DpAgentSettings? s, string folder) => s is not { BackupQuotaBytes: > 0 } ? null
-        : new(Path.Combine(folder, "backup"), utcNow, () => host.FreeBytes(folder), s.BackupQuotaBytes, s.BackupRetentionDays);
+    /// One instance per folder for all requests (its lock and byte count), reading quota and retention from the current settings.
+    private Core.Backup.BranchBackupStore? BackupStore(DpAgentSettings? s, string folder)
+    {
+        if (s is not { BackupQuotaBytes: > 0 }) return null;
+        lock (_storeLock) // requests come in on several threads: one store, not one each
+        {
+            if (_backupStore?.Root != Path.Combine(folder, "backup"))
+                _backupStore = new(Path.Combine(folder, "backup"), utcNow, () => host.FreeBytes(folder),
+                    () => _settings?.BackupQuotaBytes ?? 0, () => _settings?.BackupRetentionDays ?? Core.Backup.BranchBackupRules.DefaultRetentionDays);
+            return _backupStore;
+        }
+    }
+
+    private readonly Lock _storeLock = new();
+    private Core.Backup.BranchBackupStore? _backupStore;
 
     private Applied? LoadApplied()
     {

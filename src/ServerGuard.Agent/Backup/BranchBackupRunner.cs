@@ -31,8 +31,9 @@ public static class BranchBackupRunner
     }
 
     public static async Task<BackupDoneReport> RunAsync(BackupPlan plan, BackupSnapshot? last, IBackupFiles files, IBackupStoreClient store, string machine,
-        DateTimeOffset now, CancellationToken ct)
+        DateTimeOffset now, CancellationToken ct, Func<TimeSpan, CancellationToken, Task>? delay = null)
     {
+        delay ??= Task.Delay;
         BackupDoneReport Fail(string error, bool full = false, int skipped = 0) => new(plan.SetId, null, now, 0, 0, 0, skipped, error, full);
         if (!files.PowerOk()) return Fail("On battery below 40 %: the backup waits for the charger.");
         var key = Convert.FromBase64String(plan.Key);
@@ -70,20 +71,24 @@ public static class BranchBackupRunner
                             string sha;
                             await using (var s = files.OpenRead(path)) sha = Convert.ToHexString(await SHA256.HashDataAsync(s, ct)).ToLowerInvariant();
                             blob = BranchBackupFormat.BlobId(key, sha);
-                            if (!sent.Contains(blob) && !await store.HasBlobAsync(blob, ct))
+                            if (!sent.Contains(blob) && !await Busy(() => store.HasBlobAsync(blob, ct), delay, ct))
                             {
-                                await store.PutBlobAsync(blob, BranchBackupFormat.EncryptedLength(size), async (output, c) =>
+                                await Busy(async () =>
                                 {
-                                    await using var s = files.OpenRead(path);
-                                    await BranchBackupFormat.EncryptAsync(s, output, key, blob, c);
-                                }, ct);
+                                    await store.PutBlobAsync(blob, BranchBackupFormat.EncryptedLength(size), async (output, c) =>
+                                    {
+                                        await using var s = new ExactLength(files.OpenRead(path), size);
+                                        await BranchBackupFormat.EncryptAsync(s, output, key, blob, c);
+                                    }, ct);
+                                    return true;
+                                }, delay, ct);
                                 newBytes += size;
                             }
                             sent.Add(blob);
                         }
-                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException || FileProblem(ex))
                         {
-                            skipped++; // locked or gone: next night
+                            skipped++; // locked, gone, changed while sent or refused: this file next night, the rest go on
                             continue;
                         }
                     }
@@ -92,7 +97,8 @@ public static class BranchBackupRunner
                 }
             }
             var snapshot = new BackupSnapshot(Guid.NewGuid(), now, machine, items);
-            await store.PutSnapshotAsync(BranchBackupFormat.SealSnapshot(snapshot, key), ct);
+            var envelope = BranchBackupFormat.SealSnapshot(snapshot, key);
+            await Busy(async () => { await store.PutSnapshotAsync(envelope, ct); return true; }, delay, ct);
             return new BackupDoneReport(plan.SetId, snapshot.Id, now, items.Count, bytes, newBytes, skipped, null, false);
         }
         catch (BackupStoreFullException ex) { return Fail("The backup store is full: " + ex.Message, full: true, skipped); }
@@ -105,4 +111,55 @@ public static class BranchBackupRunner
     }
 
     private static string Index(BackupItem i) => $"{i.Sid}|{i.Folder}|{i.Path}";
+
+    /// <summary>The store is busy (503: the DP's transfer slots, 429): wait and try again, 15 s doubling up to 4 min, then give up.</summary>
+    private static async Task<T> Busy<T>(Func<Task<T>> call, Func<TimeSpan, CancellationToken, Task> delay, CancellationToken ct)
+    {
+        for (var wait = TimeSpan.FromSeconds(15); ; wait *= 2)
+        {
+            try { return await call(); }
+            catch (HttpRequestException ex) when (ex.StatusCode is System.Net.HttpStatusCode.ServiceUnavailable or System.Net.HttpStatusCode.TooManyRequests
+                                                  && wait <= TimeSpan.FromMinutes(4))
+            {
+                await delay(wait, ct);
+            }
+        }
+    }
+
+    /// <summary>One file's trouble, not the night's: the store refused that blob (400), or the file changed while it was sent (no shadow copy;
+    /// HttpClient wraps what the body threw).</summary>
+    private static bool FileProblem(Exception ex)
+    {
+        if (ex is HttpRequestException { StatusCode: System.Net.HttpStatusCode.BadRequest }) return true;
+        for (var e = ex; e is not null; e = e.InnerException) if (e is FileChangedException) return true;
+        return false;
+    }
+
+    private sealed class FileChangedException(string message) : IOException(message);
+
+    /// <summary>Exactly the size the file had when listed: the blob's length went out first, and a file that grew or shrank since is refused.</summary>
+    private sealed class ExactLength(Stream inner, long size) : Stream
+    {
+        private long _read;
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => size;
+        public override long Position { get => _read; set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => Count(inner.Read(buffer, offset, count), count);
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default) => Count(await inner.ReadAsync(buffer, ct), buffer.Length);
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken ct) => ReadAsync(buffer.AsMemory(offset, count), ct).AsTask();
+        private int Count(int n, int asked)
+        {
+            _read += n;
+            if (_read > size || (n == 0 && asked > 0 && _read < size)) throw new FileChangedException("The file changed while it was being backed up.");
+            return n;
+        }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        protected override void Dispose(bool disposing) { if (disposing) inner.Dispose(); base.Dispose(disposing); }
+        public override async ValueTask DisposeAsync() { await inner.DisposeAsync(); await base.DisposeAsync(); }
+    }
 }

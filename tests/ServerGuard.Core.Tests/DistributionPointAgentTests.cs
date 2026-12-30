@@ -363,7 +363,13 @@ public sealed class DistributionPointAgentTests : IDisposable
             if (folder is not null && System.IO.Directory.Exists(folder)) System.IO.Directory.Delete(folder, true);
             return Task.CompletedTask;
         }
-        public void StartServer(string prefix, DpStore store, Func<DpAgentSettings?> settings, Func<BranchBackupStore?> backup) { Calls.Add("start " + prefix); ServerSettings = settings; }
+        public Func<BranchBackupStore?>? ServerBackup { get; private set; }
+        public void StartServer(string prefix, DpStore store, Func<DpAgentSettings?> settings, Func<BranchBackupStore?> backup)
+        {
+            Calls.Add("start " + prefix);
+            ServerSettings = settings;
+            ServerBackup = backup;
+        }
         public void StopServer() => Calls.Add("stop");
         public long FreeBytes(string folder) => 500 * Gb;
     }
@@ -610,5 +616,20 @@ public sealed class DistributionPointAgentTests : IDisposable
         Assert.True(SourceDownloader.ThumbprintMatches(cert, cert.Thumbprint.ToLowerInvariant()));
         Assert.False(SourceDownloader.ThumbprintMatches(cert, new string('A', 40)));
         Assert.False(SourceDownloader.ThumbprintMatches(null, cert.Thumbprint));
+    }
+
+    [Fact]
+    public async Task Manager_BackupStore_OneInstance_FollowsSettings()
+    {
+        // One store for all requests (its lock and its byte count), reading the quota as the server changes it.
+        var host = new FakeHost();
+        var m = Manager(host);
+        var (src, _) = Content(1);
+        await m.RunOnceAsync(S() with { BackupQuotaBytes = 50 * Gb }, NoContent, src, (_, _) => Task.CompletedTask, default);
+        var first = host.ServerBackup!();
+        Assert.NotNull(first);
+        Assert.Same(first, host.ServerBackup!());
+        await m.RunOnceAsync(S() with { BackupQuotaBytes = 0 }, NoContent, src, (_, _) => Task.CompletedTask, default);
+        Assert.Null(host.ServerBackup!()); // backups switched off on this DP
     }
 }

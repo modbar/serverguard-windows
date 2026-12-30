@@ -92,7 +92,12 @@ public static class BranchBackupEndpoints
             return s is null ? Status(r) : Results.Stream(s, "application/json");
         });
         agent.MapPut("/{setId:guid}/snapshots/{id:guid}", async (Guid setId, Guid id, HttpContext ctx, AgentRegistry reg, BranchBackupHqStore hq, CancellationToken ct) =>
-            SoftwareModule.AgentOf(ctx, reg) is not { } a ? Results.Unauthorized() : Status(await hq.PutSnapshotAsync(a.Id, setId, id, ctx.Request.Body, ct)));
+        {
+            if (SoftwareModule.AgentOf(ctx, reg) is not { } a) return Results.Unauthorized();
+            // Kestrel's 30 MB default sits under the store's own cap, which then answers 413 itself.
+            if (ctx.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } limit) limit.MaxRequestBodySize = BranchBackupRules.MaxSnapshotBytes + 1L;
+            return Status(await hq.PutSnapshotAsync(a.Id, setId, id, ctx.Request.Body, ct));
+        });
         return app;
     }
 

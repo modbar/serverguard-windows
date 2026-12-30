@@ -27,6 +27,9 @@ public interface IBackupFiles
 public interface IRestoreTarget
 {
     bool Exists(string path);
+    /// <summary>Makes the folder a restore writes into, SYSTEM and Administrators only. False when it was there already, or turned out not to be
+    /// this service's own (a user's folder or junction planted under that name): never written into.</summary>
+    bool TryCreateRoot(string path);
     /// <summary>Creates the file (and its folders) and fills it; on failure the file is deleted and the error rethrown.</summary>
     Task CreateAsync(string path, DateTimeOffset mtimeUtc, Func<Stream, CancellationToken, Task> write, CancellationToken ct);
     /// <summary>Only the user (their SID), SYSTEM and Administrators may open the folder.</summary>

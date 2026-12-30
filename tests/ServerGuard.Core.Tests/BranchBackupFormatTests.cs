@@ -132,4 +132,18 @@ public class BranchBackupFormatTests
         await BranchBackupFormat.EncryptAsync(new MemoryStream(new byte[size]), output, Key, Id, default);
         Assert.Equal(output.Length, BranchBackupFormat.EncryptedLength(size));
     }
+
+    [Fact]
+    public void Format_LargeSnapshot_Compressed()
+    {
+        // 50,000 files over three users: the snapshot must stay far under the stores' cap (it is compressed before it is encrypted).
+        var items = Enumerable.Range(0, 50_000).Select(i => new BackupItem(i % 3 == 0 ? "ali" : "mona", "S-1-5-21-1-2-3-1104", "Documents",
+            $@"Projects\Client {i % 40}\2026\Report {i}.docx", 100_000 + i, DateTimeOffset.UnixEpoch.AddSeconds(i),
+            Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(BitConverter.GetBytes(i))).ToLowerInvariant())).ToList();
+        var snap = new BackupSnapshot(Guid.NewGuid(), DateTimeOffset.UnixEpoch, "BR1-PC-002", items);
+        var env = BranchBackupFormat.SealSnapshot(snap, Key);
+        var size = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(env).Length;
+        Assert.True(size < 10 << 20, $"{size:N0} bytes");
+        Assert.Equal(50_000, BranchBackupFormat.OpenSnapshot(env, Key).Items.Count);
+    }
 }

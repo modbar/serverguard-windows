@@ -161,4 +161,31 @@ public sealed class BranchBackupStoreTests : IDisposable
         Assert.Null(store.OpenBlob(Set, @"..\x"));
         Assert.False(store.HasBlob(Set, "../x"));
     }
+
+    [Fact]
+    public async Task Store_Snapshot_Large_Accepted_OverCap_413()
+    {
+        var store = Store();
+        var big = new SnapshotEnvelope(Guid.NewGuid(), [], new string('A', 10 << 20)); // 10 MB: once a DP refused anything over 4
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(big, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        Assert.Equal(BackupStoreResult.Created, await store.PutSnapshotAsync(Set, big.Id, new MemoryStream(bytes), default));
+        var tooBig = new MemoryStream(new byte[(64 << 20) + 1]);
+        Assert.Equal((BackupStoreResult)413, await store.PutSnapshotAsync(Set, Guid.NewGuid(), tooBig, default));
+    }
+
+    [Fact]
+    public async Task Store_ManyBlobs_NoRescanPerPut_QuotaStillHolds()
+    {
+        // A branch's first night is one blob per file: the space check must not walk the whole store on every PUT.
+        var store = Store(quota: 2000 * 8 + 8);
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        for (var i = 0; i < 2000; i++)
+            Assert.Equal(BackupStoreResult.Created, await store.PutBlobAsync(Set, i.ToString("x64"), Bytes("12345678"), 8, default));
+        watch.Stop();
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(30), $"2000 PUTs took {watch.Elapsed.TotalSeconds:F1} s");
+        Assert.Equal(BackupStoreResult.Full, await store.PutBlobAsync(Set, "f".PadLeft(64, 'f'), Bytes("123456789"), 9, default));
+        Assert.Equal(2000L * 8, store.BytesUsed());
+        store.DeleteSetsExcept(new HashSet<Guid>()); // the space comes back
+        Assert.Equal(BackupStoreResult.Created, await store.PutBlobAsync(Set, "f".PadLeft(64, 'f'), Bytes("123456789"), 9, default));
+    }
 }

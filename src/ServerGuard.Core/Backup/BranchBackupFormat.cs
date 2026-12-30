@@ -73,9 +73,13 @@ public static class BranchBackupFormat
 
     public static SnapshotEnvelope SealSnapshot(BackupSnapshot snapshot, byte[] key)
     {
-        var plain = JsonSerializer.SerializeToUtf8Bytes(snapshot, Json);
+        // Compressed before encryption (ciphertext doesn't compress): paths and folders repeat a lot, so the file list shrinks several times.
+        using var plain = new MemoryStream();
+        using (var z = new System.IO.Compression.BrotliStream(plain, System.IO.Compression.CompressionLevel.Optimal, leaveOpen: true))
+            JsonSerializer.Serialize(z, snapshot, Json);
+        plain.Position = 0;
         using var output = new MemoryStream();
-        EncryptAsync(new MemoryStream(plain), output, key, snapshot.Id.ToString("N") + new string('0', 32), CancellationToken.None).GetAwaiter().GetResult();
+        EncryptAsync(plain, output, key, snapshot.Id.ToString("N") + new string('0', 32), CancellationToken.None).GetAwaiter().GetResult();
         return new(snapshot.Id, [.. snapshot.Items.Select(i => i.BlobId.ToLowerInvariant()).Distinct()], Convert.ToBase64String(output.ToArray()));
     }
 
@@ -87,7 +91,14 @@ public static class BranchBackupFormat
         catch (FormatException) { throw new BackupTamperedException("The snapshot is not valid."); }
         using var output = new MemoryStream();
         DecryptAsync(new MemoryStream(cipher), output, key, envelope.Id.ToString("N") + new string('0', 32), CancellationToken.None).GetAwaiter().GetResult();
-        var snapshot = JsonSerializer.Deserialize<BackupSnapshot>(output.ToArray(), Json) ?? throw new BackupTamperedException("The snapshot is empty.");
+        output.Position = 0;
+        BackupSnapshot snapshot;
+        try
+        {
+            using var z = new System.IO.Compression.BrotliStream(output, System.IO.Compression.CompressionMode.Decompress);
+            snapshot = JsonSerializer.Deserialize<BackupSnapshot>(z, Json) ?? throw new BackupTamperedException("The snapshot is empty.");
+        }
+        catch (Exception ex) when (ex is InvalidDataException or JsonException) { throw new BackupTamperedException("The snapshot is not valid."); }
         if (snapshot.Id != envelope.Id) throw new BackupTamperedException("The snapshot belongs to another id.");
         return snapshot;
     }

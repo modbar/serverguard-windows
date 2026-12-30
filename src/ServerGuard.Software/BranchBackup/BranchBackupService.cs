@@ -37,6 +37,10 @@ public sealed class BranchBackupService(DistributionPointService dp, JoinService
         public Guid Id { get; set; }
         public Guid BranchId { get; set; }
         public string Machine { get; set; } = "";
+        /// <summary>The agent the set belongs to: the name a PC reports is not proof of who it is.</summary>
+        public Guid AgentId { get; set; }
+        /// <summary>When its agent was last seen: the 30-day drop counts from here, also after the agent was removed or renamed.</summary>
+        public DateTimeOffset LastSeenUtc { get; set; }
         public string Home { get; set; } = BackupStoreKinds.Hq;
         public Guid? DpAgentId { get; set; }
         public string SealedKey { get; set; } = "";
@@ -100,8 +104,13 @@ public sealed class BranchBackupService(DistributionPointService dp, JoinService
     private static bool Eligible(AgentRecord? a) =>
         a?.Last is { } r && !r.Os.Contains("Server", StringComparison.OrdinalIgnoreCase) && AgentFeatures.AtLeast(r.AgentVersion, AgentFeatures.MinBranchBackup);
 
-    private bool Owns(AgentRecord a, SetRecord s) =>
-        s.Machine.Equals(a.MachineName, StringComparison.OrdinalIgnoreCase) && dp.BranchOf(a)?.Id == s.BranchId;
+    private bool Owns(AgentRecord a, SetRecord s) => s.AgentId == a.Id && dp.BranchOf(a)?.Id == s.BranchId;
+
+    /// <summary>A re-enrolled PC (reinstall, Reset or a fresh Windows) gets a new agent id under the same name: it takes over the set only
+    /// when the old agent is gone and it enrolled after that agent was last seen, so a running PC's set can't be claimed by name.</summary>
+    private bool TakesOver(AgentRecord a, SetRecord s) =>
+        s.AgentId != a.Id && agents.Get(s.AgentId) is null && a.EnrolledUtc >= s.LastSeenUtc
+        && s.Machine.Equals(a.MachineName, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Tonight's backup for this PC, or null: backups off, a server, an agent before 1.27, not in a branch, or a DP home whose DP is
     /// not working tonight (skipped, never sent to HQ).</summary>
@@ -119,8 +128,13 @@ public sealed class BranchBackupService(DistributionPointService dp, JoinService
             if (!settings.Enabled) return null;
             var point = dp.Get(branch.Id);
             var home = point is null ? BackupStoreKinds.Hq : BackupStoreKinds.Dp;
-            var current = S.Sets.FirstOrDefault(s => s.OldHomeSinceUtc is null && s.BranchId == branch.Id
-                && s.Machine.Equals(a!.MachineName, StringComparison.OrdinalIgnoreCase));
+            var current = S.Sets.FirstOrDefault(s => s.OldHomeSinceUtc is null && s.BranchId == branch.Id && s.AgentId == a!.Id)
+                ?? S.Sets.FirstOrDefault(s => s.OldHomeSinceUtc is null && s.BranchId == branch.Id && TakesOver(a!, s));
+            if (current is not null && current.AgentId != a!.Id)
+            {
+                foreach (var old in S.Sets.Where(s => s.AgentId == current.AgentId && s.BranchId == branch.Id)) old.AgentId = a.Id; // old homes too
+                Save();
+            }
             if (current is not null && (current.Home != home || current.DpAgentId != point?.AgentId))
             {
                 current.OldHomeSinceUtc = now; // the DP was set, replaced or removed: a new set on the new home
@@ -130,7 +144,8 @@ public sealed class BranchBackupService(DistributionPointService dp, JoinService
             {
                 current = new SetRecord
                 {
-                    Id = Guid.NewGuid(), BranchId = branch.Id, Machine = a!.MachineName.ToUpperInvariant(), Home = home, DpAgentId = point?.AgentId,
+                    Id = Guid.NewGuid(), BranchId = branch.Id, Machine = a!.MachineName.ToUpperInvariant(), AgentId = a.Id, LastSeenUtc = now,
+                    Home = home, DpAgentId = point?.AgentId,
                     SealedKey = secrets.Protect(Convert.ToBase64String(RandomNumberGenerator.GetBytes(32))) ?? "", CreatedUtc = now,
                 };
                 S.Sets.Add(current);
@@ -215,24 +230,26 @@ public sealed class BranchBackupService(DistributionPointService dp, JoinService
         List<Guid> late = [], fine = [], dropped = [];
         lock (_lock)
         {
-            var seen = agents.List().Select(x => agents.Get(x.Id)).OfType<AgentRecord>()
-                .GroupBy(x => x.MachineName.ToUpperInvariant()).ToDictionary(g => g.Key, g => g.Max(x => x.LastSeenUtc));
+            var changed = false;
             foreach (var s in S.Sets.ToList())
             {
-                var lastSeen = seen.GetValueOrDefault(s.Machine);
+                var owner = agents.Get(s.AgentId);
+                // Kept on the set, so a removed or renamed agent's backups stay their 30 days. Saved when it moved an hour, not every 30 s.
+                if (owner?.LastSeenUtc is { } seenNow && seenNow - s.LastSeenUtc > TimeSpan.FromHours(1)) { s.LastSeenUtc = seenNow; changed = true; }
+                DateTimeOffset? lastSeen = owner?.LastSeenUtc is { } ownerSeen && ownerSeen > s.LastSeenUtc ? ownerSeen : s.LastSeenUtc;
                 if ((s.OldHomeSinceUtc is { } since && now - since > BranchBackupRules.DropAfter)
-                    || (s.OldHomeSinceUtc is null && (lastSeen is null || now - lastSeen > BranchBackupRules.DropAfter)))
+                    || (s.OldHomeSinceUtc is null && now - lastSeen > BranchBackupRules.DropAfter))
                 {
                     S.Sets.Remove(s);
                     dropped.Add(s.Id);
                     continue;
                 }
                 if (s.OldHomeSinceUtc is not null || !S.Settings.Enabled) { fine.Add(s.Id); continue; }
-                var on = lastSeen is { } ls && now - ls <= TimeSpan.FromHours(24);
+                var on = owner?.LastSeenUtc is { } ls && now - ls <= TimeSpan.FromHours(24);
                 if (on && now - (s.LastUtc ?? s.CreatedUtc) > BranchBackupRules.NoBackupAlertAfter) late.Add(s.Id);
                 else fine.Add(s.Id);
             }
-            if (S.Orders.RemoveAll(o => now - o.CreatedUtc > OrderLife) > 0 || dropped.Count > 0) Save(); // runs every 30 s: write only on change
+            if (S.Orders.RemoveAll(o => now - o.CreatedUtc > OrderLife) > 0 || dropped.Count > 0 || changed) Save(); // runs every 30 s: write only on change
         }
         foreach (var id in late)
         {

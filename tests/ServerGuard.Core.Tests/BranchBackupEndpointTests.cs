@@ -102,4 +102,13 @@ public class BranchBackupEndpointTests : DistributionPointFixture
         Dp.ReportState(dp.Id, new DpStateReport([], 0, 800 * Gb, Clock.GetUtcNow(), null, "THUMB", [new DpBackupSetState(set, 3, 12345)]));
         Assert.Equal(12345, _svc.Sets().Single().StoreBytes);
     }
+
+    [Fact]
+    public void HqStore_OneInstance_AcrossSettingsChanges()
+    {
+        // One store (one lock, one byte count) for every request; quota and retention are read from the settings when used.
+        var first = _hq.Store;
+        _svc.Save(_svc.Settings() with { HqQuotaGb = 20, RetentionDays = 7 }, "admin");
+        Assert.Same(first, _hq.Store);
+    }
 }

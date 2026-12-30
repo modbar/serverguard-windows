@@ -50,6 +50,7 @@ public sealed class HttpBackupStoreClient : IBackupStoreClient, IDisposable
         throw status switch
         {
             HttpStatusCode.InsufficientStorage => new BackupStoreFullException($"{what}: the store is out of room."),
+            HttpStatusCode.RequestEntityTooLarge => new HttpRequestException($"{what}: too many files for one backup (over 64 MB of file list).", null, status),
             HttpStatusCode.Forbidden or HttpStatusCode.NotFound or HttpStatusCode.Gone or HttpStatusCode.Unauthorized =>
                 new BackupStoreGoneException($"{what}: the store refused this backup ({(int)status}); the server gives a new plan tomorrow."),
             _ => new HttpRequestException($"{what}: {(int)status} {status}", null, status),
@@ -80,11 +81,17 @@ public sealed class HttpBackupStoreClient : IBackupStoreClient, IDisposable
     public async Task PutSnapshotAsync(SnapshotEnvelope envelope, CancellationToken ct)
     {
         using var msg = _request(HttpMethod.Put, $"snapshots/{envelope.Id:N}");
-        msg.Content = JsonContent.Create(envelope, options: Json);
+        msg.Content = SnapshotContent(envelope);
         using var res = await _http.SendAsync(msg, ct);
         if (res.StatusCode == HttpStatusCode.Conflict) throw new HttpRequestException("The snapshot id is already taken.");
         Check(res.StatusCode, "Sending the snapshot");
     }
+
+    /// <summary>JSON with a Content-Length: JsonContent goes chunked, and the DP's HttpListener refuses a PUT without a length (411).</summary>
+    public static HttpContent SnapshotContent(SnapshotEnvelope envelope) => new ByteArrayContent(JsonSerializer.SerializeToUtf8Bytes(envelope, Json))
+    {
+        Headers = { ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json") },
+    };
 
     private sealed record Listed(Guid Id, DateTimeOffset Received);
 

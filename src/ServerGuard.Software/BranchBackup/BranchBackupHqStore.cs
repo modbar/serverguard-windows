@@ -7,10 +7,9 @@ namespace ServerGuard.Software.BranchBackup;
 /// the owner or a restore order (<see cref="BranchBackupService.MayAccessHq"/>).</summary>
 public sealed class BranchBackupHqStore(BranchBackupService backup, Func<long> freeBytes, TimeProvider clock)
 {
-    private readonly string _root = Path.Combine(JsonFile.DataDirectory, "branch-backup", "store");
-
-    /// <summary>Quota and retention are read from the settings on each use.</summary>
-    public BranchBackupStore Store => new(_root, clock.GetUtcNow, freeBytes, backup.HqQuotaBytes(), backup.RetentionDays());
+    /// <summary>One store for every request (one lock, one byte count); quota and retention are read from the settings when used.</summary>
+    public BranchBackupStore Store { get; } = new(Path.Combine(JsonFile.DataDirectory, "branch-backup", "store"), clock.GetUtcNow, freeBytes,
+        backup.HqQuotaBytes, backup.RetentionDays);
 
     public BackupStoreResult Has(Guid agent, Guid set, string id) =>
         !backup.MayAccessHq(agent, set, write: false) ? BackupStoreResult.Forbidden

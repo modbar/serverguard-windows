@@ -72,13 +72,13 @@ public static class DpBackupHandler
                     return 200;
                 }
             case ("snapshot", "PUT"):
-                return (int)await store.PutSnapshotAsync(r.Set, Guid.ParseExact(r.Id!, "N"), new LimitedBody(body, 4L << 20), ct);
+                return (int)await store.PutSnapshotAsync(r.Set, Guid.ParseExact(r.Id!, "N"), new LimitedBody(body, BranchBackupRules.MaxSnapshotBytes + 1L), ct);
             default:
                 return 405;
         }
     }
 
-    /// <summary>A snapshot is a few hundred KB; refuse to buffer more than 4 MB of one.</summary>
+    /// <summary>The store stops at its snapshot cap (413); this keeps a body that lies about its length from going past it.</summary>
     private sealed class LimitedBody(Stream inner, long max) : Stream
     {
         private long _read;

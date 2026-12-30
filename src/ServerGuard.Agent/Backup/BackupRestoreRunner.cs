@@ -4,17 +4,18 @@ using ServerGuard.Core.Crypto;
 
 namespace ServerGuard.Agent.Backup;
 
-/// <summary>Restores a snapshot into C:\Restored-yyyy-MM-dd\{user}\{folder}\…, never over a file that is there (" (2)", " (3)"…). Each user's
-/// folder is for that user, SYSTEM and Administrators only. A file that fails (changed in the store) is counted and the rest go on.</summary>
+/// <summary>Restores a snapshot into C:\Restored-yyyy-MM-dd\{user}\{folder}\…, a folder this restore makes itself (" (2)" when the name is
+/// taken), never over a file that is there. The tree is SYSTEM and Administrators only while it fills; each user gets their own folder only
+/// once its files are in. A file that fails (changed in the store) is counted and the rest go on.</summary>
 public static class BackupRestoreRunner
 {
     public const string Root = @"C:\";
 
     public static string DayFolder(DateTimeOffset now) => Path.Combine(Root, "Restored-" + now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
 
-    public static string TargetPath(DateTimeOffset now, string user, string folder, string rel, Func<string, bool> exists)
+    public static string TargetPath(string root, string user, string folder, string rel, Func<string, bool> exists)
     {
-        var path = Path.Combine(DayFolder(now), user, folder, rel);
+        var path = Path.Combine(root, user, folder, rel);
         if (!exists(path)) return path;
         var dir = Path.GetDirectoryName(path)!;
         var name = Path.GetFileNameWithoutExtension(path);
@@ -48,23 +49,30 @@ public static class BackupRestoreRunner
         catch (BackupTamperedException) { return (false, "The snapshot was changed in the store; nothing was restored."); }
 
         var items = snapshot.Items.Where(i => order.User is null || i.User.Equals(order.User, StringComparison.OrdinalIgnoreCase)).ToList();
+        string? root = null;
+        for (var n = 1; n <= 100 && root is null; n++)
+        {
+            var candidate = n == 1 ? DayFolder(now) : $"{DayFolder(now)} ({n})";
+            try { if (target.TryCreateRoot(candidate)) root = candidate; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return (false, $"Could not make {candidate}: {ex.Message}"); }
+        }
+        if (root is null) return (false, $"Could not make a new folder for the restore: {DayFolder(now)} … (100) are all taken.");
         int done = 0, failed = 0;
-        HashSet<string> secured = new(StringComparer.OrdinalIgnoreCase);
+        Dictionary<string, string> users = new(StringComparer.OrdinalIgnoreCase); // user folder → SID, given rights after the files
         foreach (var item in items)
         {
             ct.ThrowIfCancellationRequested();
             if (!Safe(item.User, false) || !Safe(item.Folder, false) || !Safe(item.Path, true) || !BranchBackupFormat.IsId(item.BlobId)) { failed++; continue; }
-            var userRoot = Path.Combine(DayFolder(now), item.User);
             try
             {
-                if (secured.Add(userRoot)) await target.SecureUserFolderAsync(userRoot, item.Sid, ct);
-                var path = TargetPath(now, item.User, item.Folder, item.Path, target.Exists);
+                var path = TargetPath(root, item.User, item.Folder, item.Path, target.Exists);
                 await target.CreateAsync(path, item.MtimeUtc, async (output, c) =>
                 {
                     await using var blob = await store.GetBlobAsync(item.BlobId, c);
                     await BranchBackupFormat.DecryptAsync(blob, output, key, item.BlobId, c);
                 }, ct);
                 done++;
+                users.TryAdd(Path.Combine(root, item.User), item.Sid);
             }
             catch (Exception ex) when (ex is BackupTamperedException or IOException or UnauthorizedAccessException or HttpRequestException
                                        or BackupStoreGoneException or KeyNotFoundException)
@@ -72,9 +80,16 @@ public static class BackupRestoreRunner
                 failed++;
             }
         }
-        var where = order.User is null ? DayFolder(now) : Path.Combine(DayFolder(now), order.User);
+        var unsecured = 0;
+        foreach (var (folder, sid) in users)
+        {
+            try { await target.SecureUserFolderAsync(folder, sid, ct); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { unsecured++; }
+        }
+        var where = order.User is null ? root : Path.Combine(root, order.User);
         var summary = $"Restored {done} file{(done == 1 ? "" : "s")} from {snapshot.Machine} ({snapshot.CreatedUtc:yyyy-MM-dd HH:mm} UTC) to {where}"
-            + (failed > 0 ? $"; {failed} failed." : ".");
-        return (failed == 0, summary);
+            + (failed > 0 ? $"; {failed} failed." : ".")
+            + (unsecured > 0 ? $" {unsecured} user folder(s) could not be opened to their user: an administrator can give the rights." : "");
+        return (failed == 0 && unsecured == 0, summary);
     }
 }

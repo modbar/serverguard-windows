@@ -157,4 +157,13 @@ public sealed class DpBackupHandlerTests : IDisposable
         public void StopServer() { }
         public long FreeBytes(string folder) => 500 * Gb;
     }
+
+    [Fact]
+    public async Task DpBackup_Snapshot10MB_Accepted()
+    {
+        var id = Guid.NewGuid();
+        var body = JsonSerializer.Serialize(new SnapshotEnvelope(id, [], new string('A', 10 << 20)), new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        var r = Parse("PUT", $"/sg-dp/backup/{Set:N}/snapshots/{id:N}", Ticket(Set, true));
+        Assert.Equal(201, (await Serve(r, Store(), body)).Status);
+    }
 }

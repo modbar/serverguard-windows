@@ -39,7 +39,7 @@ public sealed class BranchBackupWindowsTests
     [Fact]
     public void Restore_SecureArgs()
     {
-        Assert.Equal([@"C:\Restored-2026-12-30\ali", "/inheritance:r", "/grant:r", "*S-1-5-21-1-2-3-1104:(OI)(CI)F", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F"],
+        Assert.Equal([@"C:\Restored-2026-12-30\ali", "/inheritance:r", "/grant:r", "*S-1-5-21-1-2-3-1104:(OI)(CI)F", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F", "/L"],
             WindowsRestoreTarget.SecureArgs(@"C:\Restored-2026-12-30\ali", "S-1-5-21-1-2-3-1104"));
         Assert.Throws<ArgumentException>(() => WindowsRestoreTarget.SecureArgs(@"C:\x", "S-1-5-21 /grant Everyone:F"));
     }
@@ -52,5 +52,38 @@ public sealed class BranchBackupWindowsTests
         Assert.Throws<HttpRequestException>(() => HttpBackupStoreClient.Check(System.Net.HttpStatusCode.ServiceUnavailable, "x"));
         HttpBackupStoreClient.Check(System.Net.HttpStatusCode.Created, "x");
         HttpBackupStoreClient.Check(System.Net.HttpStatusCode.Conflict, "x"); // already there: fine (write-once)
+    }
+
+    [Fact]
+    public async Task Http_SnapshotBody_HasLength()
+    {
+        // The DP's HttpListener answers 411 to a chunked PUT: the snapshot must go with a Content-Length, and the body must read back.
+        var env = new ServerGuard.Core.Backup.SnapshotEnvelope(Guid.NewGuid(), ["ab", "cd"], "cGF5bG9hZA==");
+        using var content = HttpBackupStoreClient.SnapshotContent(env);
+        var length = content.Headers.ContentLength; // before reading: a read buffers the body and then any content knows its length
+        Assert.NotNull(length);
+        var bytes = await content.ReadAsByteArrayAsync();
+        Assert.Equal(bytes.Length, length);
+        Assert.Equal("application/json", content.Headers.ContentType?.MediaType);
+        var back = System.Text.Json.JsonSerializer.Deserialize<ServerGuard.Core.Backup.SnapshotEnvelope>(bytes, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))!;
+        Assert.Equal(env.Id, back.Id);
+        Assert.Equal(env.BlobIds, back.BlobIds);
+    }
+
+    [Fact]
+    public async Task Restore_CreateOverExisting_KeepsTheFile()
+    {
+        // Two restores at once (after a reset plus one by hand): the one that loses the race must not delete the other's file.
+        var dir = Path.Combine(Path.GetTempPath(), "sg-restore-" + Guid.NewGuid().ToString("N"));
+        System.IO.Directory.CreateDirectory(dir);
+        try
+        {
+            var path = Path.Combine(dir, "a.txt");
+            File.WriteAllText(path, "theirs");
+            await Assert.ThrowsAsync<IOException>(() => new WindowsRestoreTarget().CreateAsync(path, DateTimeOffset.UtcNow,
+                (s, c) => s.WriteAsync("mine"u8.ToArray(), c).AsTask(), default));
+            Assert.Equal("theirs", File.ReadAllText(path));
+        }
+        finally { System.IO.Directory.Delete(dir, true); }
     }
 }

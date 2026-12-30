@@ -30,6 +30,8 @@ public sealed class BranchBackupRunnerTests
         public HashSet<string> Locked { get; } = new(StringComparer.OrdinalIgnoreCase);
         public List<string> Enumerated { get; } = [];
         public List<string> Read { get; } = [];
+        /// <summary>Changed between the hash and the send (no shadow copy): the second read gives one more byte.</summary>
+        public HashSet<string> GrowsAfterHash { get; } = new(StringComparer.OrdinalIgnoreCase);
         public List<string>? Shadowed { get; private set; }
         public bool Power { get; set; } = true;
 
@@ -59,6 +61,7 @@ public sealed class BranchBackupRunnerTests
             var live = path.Replace(@"\\?\SHADOW\", "", StringComparison.Ordinal);
             Read.Add(live);
             if (Locked.Contains(live)) throw new IOException("The process cannot access the file because it is being used by another process.");
+            if (GrowsAfterHash.Contains(live) && Read.Count(x => x.Equals(live, StringComparison.OrdinalIgnoreCase)) > 1) return new MemoryStream([.. All[live].Data, 0x21]);
             return new MemoryStream(All[live].Data);
         }
 
@@ -79,11 +82,18 @@ public sealed class BranchBackupRunnerTests
         public bool Full { get; set; }
         public List<string> Calls { get; } = [];
 
-        public Task<bool> HasBlobAsync(string id, CancellationToken ct) => Task.FromResult(Blobs.ContainsKey(id));
+        /// <summary>The DP's transfer slots are taken: the next N calls answer 503.</summary>
+        public int Busy { get; set; }
+        /// <summary>The next N blob PUTs answer 400.</summary>
+        public int Refuse { get; set; }
+
+        public Task<bool> HasBlobAsync(string id, CancellationToken ct) =>
+            Busy-- > 0 ? throw new HttpRequestException("503", null, System.Net.HttpStatusCode.ServiceUnavailable) : Task.FromResult(Blobs.ContainsKey(id));
 
         public async Task PutBlobAsync(string id, long length, Func<Stream, CancellationToken, Task> write, CancellationToken ct)
         {
             if (Full) throw new BackupStoreFullException("The distribution point is full.");
+            if (Refuse-- > 0) throw new HttpRequestException("400", null, System.Net.HttpStatusCode.BadRequest);
             using var ms = new MemoryStream();
             await write(ms, ct);
             Assert.Equal(length, ms.Length);
@@ -112,19 +122,24 @@ public sealed class BranchBackupRunnerTests
         public Dictionary<string, byte[]> Written { get; } = new(StringComparer.OrdinalIgnoreCase);
         public HashSet<string> Existing { get; } = new(StringComparer.OrdinalIgnoreCase);
         public List<(string Path, string Sid)> Secured { get; } = [];
+        public List<string> Events { get; } = [];
 
         public bool Exists(string path) => Existing.Contains(path) || Written.ContainsKey(path);
+
+        public bool TryCreateRoot(string path) => !Existing.Contains(path) && Existing.Add(path);
 
         public async Task CreateAsync(string path, DateTimeOffset mtimeUtc, Func<Stream, CancellationToken, Task> write, CancellationToken ct)
         {
             using var ms = new MemoryStream();
             await write(ms, ct); // a throw: nothing kept
             Written[path] = ms.ToArray();
+            Events.Add("write " + path);
         }
 
         public Task SecureUserFolderAsync(string path, string sid, CancellationToken ct)
         {
             Secured.Add((path, sid));
+            Events.Add("secure " + path);
             return Task.CompletedTask;
         }
     }
@@ -339,22 +354,40 @@ public sealed class BranchBackupRunnerTests
             @"C:\Restored-2026-12-30\ali\Documents\report.docx", @"C:\Restored-2026-12-30\ali\Documents\report (2).docx",
         };
         Assert.Equal(@"C:\Restored-2026-12-30\ali\Documents\report (3).docx",
-            BackupRestoreRunner.TargetPath(Now, "ali", "Documents", "report.docx", taken.Contains));
-        Assert.Equal(@"C:\Restored-2026-12-30\ali\Documents\sub\new.txt", BackupRestoreRunner.TargetPath(Now, "ali", "Documents", @"sub\new.txt", taken.Contains));
+            BackupRestoreRunner.TargetPath(Day, "ali", "Documents", "report.docx", taken.Contains));
+        Assert.Equal(@"C:\Restored-2026-12-30\ali\Documents\sub\new.txt", BackupRestoreRunner.TargetPath(Day, "ali", "Documents", @"sub\new.txt", taken.Contains));
         Assert.Equal(@"C:\Restored-2026-12-30\ali\Documents\noext (2)",
-            BackupRestoreRunner.TargetPath(Now, "ali", "Documents", "noext", p => p.EndsWith(@"\noext", StringComparison.Ordinal)));
+            BackupRestoreRunner.TargetPath(Day, "ali", "Documents", "noext", p => p.EndsWith(@"\noext", StringComparison.Ordinal)));
+    }
+
+    private static readonly string Day = BackupRestoreRunner.DayFolder(Now);
+
+    [Fact]
+    public async Task Restore_DayFolderTaken_NewFolder_NeverOverwrites()
+    {
+        // A second restore the same day, or a folder a user made beforehand (a junction to System32, say): each restore writes into a
+        // folder it made itself, never into one that was there.
+        var (s, snap) = await Backed(("ali", "a.txt", "new"));
+        var t = new Target();
+        t.Existing.Add(@"C:\Restored-2026-12-30");
+        t.Existing.Add(@"C:\Restored-2026-12-30\ali\Documents\a.txt");
+        var (ok, summary) = await BackupRestoreRunner.RunAsync(new BackupRestoreOrder(Guid.NewGuid(), snap.Id, null), Access, t, s, Now, default);
+        Assert.True(ok);
+        Assert.Equal([@"C:\Restored-2026-12-30 (2)\ali\Documents\a.txt"], t.Written.Keys);
+        Assert.Equal("new", Encoding.UTF8.GetString(t.Written[@"C:\Restored-2026-12-30 (2)\ali\Documents\a.txt"]));
+        Assert.Contains(@"C:\Restored-2026-12-30 (2)", summary);
     }
 
     [Fact]
-    public async Task Restore_NeverOverwrites()
+    public async Task Restore_UserGetsRights_OnlyAfterTheFiles()
     {
-        var (s, snap) = await Backed(("ali", "a.txt", "new"));
+        // Until its files are in, a user's folder is SYSTEM and Administrators only: nothing to plant a junction in while SYSTEM writes.
+        var (s, snap) = await Backed(("ali", "a.txt", "a"), ("mona", "m.txt", "m"), ("ali", "b.txt", "b"));
         var t = new Target();
-        t.Existing.Add(@"C:\Restored-2026-12-30\ali\Documents\a.txt");
-        var (ok, _) = await BackupRestoreRunner.RunAsync(new BackupRestoreOrder(Guid.NewGuid(), snap.Id, null), Access, t, s, Now, default);
-        Assert.True(ok);
-        Assert.Equal("new", Encoding.UTF8.GetString(t.Written[@"C:\Restored-2026-12-30\ali\Documents\a (2).txt"]));
-        Assert.DoesNotContain(@"C:\Restored-2026-12-30\ali\Documents\a.txt", t.Written.Keys);
+        await BackupRestoreRunner.RunAsync(new BackupRestoreOrder(Guid.NewGuid(), snap.Id, null), Access, t, s, Now, default);
+        var lastWrite = t.Events.FindLastIndex(e => e.StartsWith("write ", StringComparison.Ordinal));
+        var firstSecure = t.Events.FindIndex(e => e.StartsWith("secure ", StringComparison.Ordinal));
+        Assert.True(firstSecure > lastWrite, string.Join(" | ", t.Events));
     }
 
     [Fact]
@@ -404,5 +437,53 @@ public sealed class BranchBackupRunnerTests
         Assert.False(ok);
         Assert.Empty(t.Written);
         Assert.Contains("3 failed", summary);
+    }
+
+    private static Files Three()
+    {
+        var f = new Files();
+        f.Profiles.Add(Ali());
+        f.Add(@"C:\Users\ali\Documents\a.txt", "aaa");
+        f.Add(@"C:\Users\ali\Documents\b.txt", "bbb");
+        f.Add(@"C:\Users\ali\Documents\c.txt", "ccc");
+        return f;
+    }
+
+    [Fact]
+    public async Task Run_StoreBusy503_Retried_NotFailed()
+    {
+        // The DP shares 4 transfer slots with content sync, and a whole branch starts within the hour: a 503 waits, it doesn't end the night.
+        var s = new Store { Busy = 3 };
+        List<TimeSpan> waits = [];
+        var r = await BranchBackupRunner.RunAsync(Plan(), null, Three(), s, "BR1-PC-002", Now, default, (t, _) => { waits.Add(t); return Task.CompletedTask; });
+        Assert.Null(r.Error);
+        Assert.Equal(3, r.Files);
+        Assert.Single(s.Snapshots);
+        Assert.Equal(3, waits.Count);
+    }
+
+    [Fact]
+    public async Task Run_OneFileRefused400_SkipsThatFile()
+    {
+        var s = new Store { Refuse = 1 };
+        var r = await Run(Plan(), Three(), s);
+        Assert.Null(r.Error);
+        Assert.Equal(2, r.Files);
+        Assert.Equal(1, r.Skipped);
+        Assert.Single(s.Snapshots);
+    }
+
+    [Fact]
+    public async Task Run_FileChangedWhileSending_SkipsThatFile()
+    {
+        // No shadow copy (it failed): a file growing between the hash and the send is that file's problem, not the night's.
+        var f = Three();
+        f.GrowsAfterHash.Add(@"C:\Users\ali\Documents\b.txt");
+        var s = new Store();
+        var r = await Run(Plan(), f, s);
+        Assert.Null(r.Error);
+        Assert.Equal(2, r.Files);
+        Assert.Equal(1, r.Skipped);
+        Assert.DoesNotContain(Opened(s).Items, i => i.Path == "b.txt");
     }
 }

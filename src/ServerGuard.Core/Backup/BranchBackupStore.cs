@@ -3,11 +3,13 @@ using System.Text.Json;
 namespace ServerGuard.Core.Backup;
 
 /// <summary>HTTP-like answers of the store (the DP and HQ send them as status codes).</summary>
-public enum BackupStoreResult { Ok = 200, Created = 201, Bad = 400, Forbidden = 403, NotFound = 404, Exists = 409, Full = 507 }
+public enum BackupStoreResult { Ok = 200, Created = 201, Bad = 400, Forbidden = 403, NotFound = 404, Exists = 409, TooLarge = 413, Full = 507 }
 
 public static class BranchBackupRules
 {
     public const long FreeFloorBytes = 10L << 30;
+    /// <summary>One snapshot's envelope at most (compressed, about 150 bytes a file: some 400,000 files).</summary>
+    public const int MaxSnapshotBytes = 64 << 20;
     public const int DefaultRetentionDays = 14;
     public static readonly TimeSpan TicketLife = TimeSpan.FromHours(6);
     public static readonly TimeSpan DropAfter = TimeSpan.FromDays(30);
@@ -31,13 +33,36 @@ public static class BackupRetention
 
 /// <summary>A branch backup store on disk: {root}\{set}\blobs\{id} and {root}\{set}\snapshots\{id}.json. Ids are write-once. The store
 /// cannot read anything: blobs and snapshots are encrypted by the PC; only the blob ids a snapshot uses are plain.</summary>
-public sealed class BranchBackupStore(string root, Func<DateTimeOffset> now, Func<long> freeBytes, long quotaBytes,
-    int retentionDays = BranchBackupRules.DefaultRetentionDays)
+/// One instance per store for its whole life (its lock and its byte count); quota and retention are read when used, so settings can change.
+public sealed class BranchBackupStore(string root, Func<DateTimeOffset> now, Func<long> freeBytes, Func<long> quotaBytes, Func<int> retentionDays)
 {
+    public BranchBackupStore(string root, Func<DateTimeOffset> now, Func<long> freeBytes, long quotaBytes, int retentionDays = BranchBackupRules.DefaultRetentionDays)
+        : this(root, now, freeBytes, () => quotaBytes, () => retentionDays) { }
+
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private readonly Lock _lock = new();
+    /// <summary>Bytes in the store, counted once and then kept up to date: walking a store of a branch's files on every PUT doesn't finish.</summary>
+    private long? _used;
 
     public string Root { get; } = root;
+
+    private long Used() { lock (_lock) return _used ??= Scan(); }
+    private void Count(long delta) { lock (_lock) if (_used is not null) _used += delta; }
+
+    private long Scan() => System.IO.Directory.Exists(Root)
+        ? System.IO.Directory.EnumerateFiles(Root, "*", SearchOption.AllDirectories).Where(f => !f.EndsWith(".partial", StringComparison.Ordinal))
+            .Sum(f => new FileInfo(f).Length) : 0;
+
+    private void Delete(string file)
+    {
+        try
+        {
+            var length = new FileInfo(file).Length;
+            File.Delete(file);
+            Count(-length);
+        }
+        catch (FileNotFoundException) { }
+    }
 
     private string SetDir(Guid set) => Path.Combine(Root, set.ToString("N"));
     private string BlobPath(Guid set, string id) => Path.Combine(SetDir(set), "blobs", id.ToLowerInvariant());
@@ -49,7 +74,7 @@ public sealed class BranchBackupStore(string root, Func<DateTimeOffset> now, Fun
         HasBlob(set, id) ? new FileStream(BlobPath(set, id), FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20, useAsync: true) : null;
 
     private BackupStoreResult Room(long length) =>
-        BytesUsed() + length > quotaBytes || freeBytes() - length < BranchBackupRules.FreeFloorBytes ? BackupStoreResult.Full : BackupStoreResult.Ok;
+        Used() + length > quotaBytes() || freeBytes() - length < BranchBackupRules.FreeFloorBytes ? BackupStoreResult.Full : BackupStoreResult.Ok;
 
     public async Task<BackupStoreResult> PutBlobAsync(Guid set, string id, Stream body, long length, CancellationToken ct)
     {
@@ -72,6 +97,7 @@ public sealed class BranchBackupStore(string root, Func<DateTimeOffset> now, Fun
             {
                 if (File.Exists(path)) return BackupStoreResult.Exists;
                 File.Move(partial, path);
+                Count(length);
                 File.SetLastWriteTimeUtc(path, now().UtcDateTime); // the store's receive time, for the pruning of unused blobs
             }
             return BackupStoreResult.Created;
@@ -85,7 +111,12 @@ public sealed class BranchBackupStore(string root, Func<DateTimeOffset> now, Fun
     public async Task<BackupStoreResult> PutSnapshotAsync(Guid set, Guid id, Stream body, CancellationToken ct)
     {
         using var buffer = new MemoryStream();
-        await body.CopyToAsync(buffer, ct);
+        var chunk = new byte[81920];
+        for (int n; (n = await body.ReadAsync(chunk, ct)) > 0;)
+        {
+            if (buffer.Length + n > BranchBackupRules.MaxSnapshotBytes) return BackupStoreResult.TooLarge; // never buffer without end
+            buffer.Write(chunk, 0, n);
+        }
         SnapshotEnvelope? env;
         try { env = JsonSerializer.Deserialize<SnapshotEnvelope>(buffer.ToArray(), Json); }
         catch (JsonException) { return BackupStoreResult.Bad; }
@@ -97,7 +128,9 @@ public sealed class BranchBackupStore(string root, Func<DateTimeOffset> now, Fun
             if (Room(buffer.Length) == BackupStoreResult.Full) return BackupStoreResult.Full;
             System.IO.Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             File.WriteAllBytes(path, buffer.ToArray());
-            File.WriteAllText(path[..^".json".Length] + ".received", now().ToString("O"));
+            var received = path[..^".json".Length] + ".received";
+            File.WriteAllText(received, now().ToString("O"));
+            Count(buffer.Length + new FileInfo(received).Length);
             Prune(set);
         }
         return BackupStoreResult.Created;
@@ -122,27 +155,28 @@ public sealed class BranchBackupStore(string root, Func<DateTimeOffset> now, Fun
     private void Prune(Guid set)
     {
         var all = Snapshots(set);
-        var keep = BackupRetention.Keep([.. all.Select(s => (s.Id, s.Received))], now(), retentionDays);
+        var days = retentionDays();
+        var keep = BackupRetention.Keep([.. all.Select(s => (s.Id, s.Received))], now(), days);
         HashSet<string> used = new(StringComparer.OrdinalIgnoreCase);
         foreach (var s in all)
         {
             var path = SnapshotPath(set, s.Id);
             if (!keep.Contains(s.Id))
             {
-                File.Delete(path);
-                File.Delete(path[..^5] + ".received");
+                Delete(path);
+                Delete(path[..^5] + ".received");
                 continue;
             }
             if (JsonSerializer.Deserialize<SnapshotEnvelope>(File.ReadAllBytes(path), Json) is { } env) used.UnionWith(env.BlobIds);
         }
         var blobs = Path.Combine(SetDir(set), "blobs");
         if (!System.IO.Directory.Exists(blobs)) return;
-        var cutoff = now().AddDays(-retentionDays).UtcDateTime;
+        var cutoff = now().AddDays(-days).UtcDateTime;
         foreach (var b in System.IO.Directory.GetFiles(blobs))
         {
             var name = Path.GetFileName(b);
             // Unused and older than the retention: a run in progress (its snapshot not sent yet) only uses fresh blobs.
-            if (BranchBackupFormat.IsId(name) && !used.Contains(name) && File.GetLastWriteTimeUtc(b) < cutoff) File.Delete(b);
+            if (BranchBackupFormat.IsId(name) && !used.Contains(name) && File.GetLastWriteTimeUtc(b) < cutoff) Delete(b);
         }
     }
 
@@ -158,8 +192,8 @@ public sealed class BranchBackupStore(string root, Func<DateTimeOffset> now, Fun
         foreach (var set in Sets().Where(s => !keep.Contains(s)))
             try { System.IO.Directory.Delete(SetDir(set), recursive: true); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* in use: next time */ }
+            finally { lock (_lock) _used = null; } // counted again on the next PUT
     }
 
-    public long BytesUsed() => System.IO.Directory.Exists(Root)
-        ? System.IO.Directory.EnumerateFiles(Root, "*", SearchOption.AllDirectories).Sum(f => new FileInfo(f).Length) : 0;
+    public long BytesUsed() => Used();
 }

@@ -134,6 +134,53 @@ public class BranchBackupServiceTests : DistributionPointFixture
         Assert.Equal(first.SetId, _svc.PlanFor(again.Id)!.SetId);
     }
 
+    private void ReportAs(AgentRecord rec, string name, string ip) =>
+        Agents.Accept(rec, new AgentReport
+        {
+            MachineName = name, Domain = "CONTOSO", Os = "Windows 11 Pro", AgentVersion = "1.27.0", IpAddresses = [ip, "10.147.17.20"], LoggedOnUsers = [],
+        }, "10.147.17.20");
+
+    [Fact]
+    public async Task Plan_OtherPcClaimsName_GetsNoKey()
+    {
+        // A local admin on one PC edits its report to carry another PC's name: the set (and its key) stay with the agent that made it.
+        var (_, c) = await WithDp();
+        var p = _svc.PlanFor(c.Id)!;
+        var other = Pc127("BR1-PC-003", "192.168.20.13");
+        ReportAs(other, "BR1-PC-002", "192.168.20.13");
+        var stolen = _svc.PlanFor(other.Id);
+        Assert.NotEqual(p.SetId, stolen?.SetId);
+        Assert.NotEqual(p.Key, stolen?.Key);
+        Assert.Null(_svc.RestoreAccessFor(other.Id, p.SetId));
+        Assert.False(_svc.MayAccessHq(other.Id, p.SetId, write: false));
+        Assert.False(_svc.Done(other.Id, Ok(p.SetId)));
+    }
+
+    [Fact]
+    public async Task Plan_RenamedPc_SameSet()
+    {
+        var (_, c) = await WithDp();
+        var p = _svc.PlanFor(c.Id)!;
+        ReportAs(c, "BR1-PC-099", "192.168.20.12");
+        Assert.Equal(p.SetId, _svc.PlanFor(c.Id)!.SetId);
+    }
+
+    [Fact]
+    public async Task Evaluate_AgentRemoved_KeepsSetFor30Days()
+    {
+        // An admin removes a dead PC from the device list: its backups are what is needed now.
+        var (_, c) = await WithDp();
+        var p = _svc.PlanFor(c.Id)!;
+        _svc.Done(c.Id, Ok(p.SetId));
+        Agents.Remove(c.Id);
+        Clock.Now += TimeSpan.FromDays(1);
+        _svc.Evaluate();
+        Assert.Contains(_svc.Sets(), s => s.Id == p.SetId);
+        Clock.Now += TimeSpan.FromDays(30);
+        _svc.Evaluate();
+        Assert.DoesNotContain(_svc.Sets(), s => s.Id == p.SetId);
+    }
+
     [Fact]
     public async Task Done_RecordsSnapshot()
     {
