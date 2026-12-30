@@ -25,6 +25,7 @@ public sealed class AgentWorker : Microsoft.Extensions.Hosting.BackgroundService
     private readonly CredentialProtection.CredentialProtectionManager _credProtect = new();
     private readonly Telemetry.SysmonManager _sysmon = new();
     private readonly Distribution.DistributionPointManager _dp = new();
+    private readonly Backup.BranchBackupManager? _branchBackup = OperatingSystem.IsWindows() ? new() : null;
     private readonly PerformanceManager _perf = new();
     private readonly Security.Isolation _isolation = new();
     private readonly List<CommandResult> _pendingResults = [];
@@ -157,6 +158,7 @@ public sealed class AgentWorker : Microsoft.Extensions.Hosting.BackgroundService
         _credProtect.Tick(client, config.AgentId, secret, stoppingToken); // background, every 10 minutes
         _sysmon.Tick(client, config.AgentId, secret, stoppingToken);      // background, every 5 minutes
         _dp.Tick(client, config.AgentId, secret, stoppingToken);          // background, every 5 minutes (branch distribution point)
+        if (OperatingSystem.IsWindows()) _branchBackup?.Tick(client, config.AgentId, secret, stoppingToken); // background, every 10 minutes (nightly branch backup)
         if (OperatingSystem.IsWindows() && Interlocked.Exchange(ref _imageLeftoverChecked, 1) == 0)
             await RecoverImageAsync(client, config.AgentId, secret, stoppingToken); // once per start, before any command: a fresh install that did not happen
         foreach (var cmd in response.Commands)
@@ -166,6 +168,11 @@ public sealed class AgentWorker : Microsoft.Extensions.Hosting.BackgroundService
             if (cmd.Type is AgentCommandTypes.ResetAndJoin or AgentCommandTypes.RetryJoin or AgentCommandTypes.ImageAndJoin && OperatingSystem.IsWindows())
             {
                 _ = RunResetJoinAsync(client, config.AgentId, secret, cmd, stoppingToken); // minutes of copying; reports keep going
+                continue;
+            }
+            if (cmd.Type == AgentCommandTypes.BackupRestore && OperatingSystem.IsWindows())
+            {
+                _ = RunRestoreAsync(client, config.AgentId, secret, cmd, stoppingToken); // a restore can take hours: reports keep going
                 continue;
             }
             if (cmd.Type == AgentCommandTypes.RepairSystem)
@@ -244,6 +251,21 @@ public sealed class AgentWorker : Microsoft.Extensions.Hosting.BackgroundService
         }
         var result = new CommandResult(cmd.Id, r.Ok, r.Output.Length > 2000 ? r.Output[..2000] : r.Output, DateTimeOffset.UtcNow);
         AgentLog.Write($"Command {cmd.Type} finished: {(r.Ok ? "ok" : "failed")}");
+        try { if (await client.SendResultsAsync(agentId, secret, [result], ct)) return; }
+        catch (Exception ex) when (ex is ObjectDisposedException or HttpRequestException or TaskCanceledException or IOException) { }
+        _late.Enqueue(result);
+    }
+
+    /// <summary>Restores a branch backup beside the report loop; its summary is the command's result.</summary>
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private async Task RunRestoreAsync(ServerClient client, Guid agentId, string secret, AgentCommand cmd, CancellationToken ct)
+    {
+        (bool Ok, string Output) r;
+        try { r = await Backup.BranchBackupManager.RestoreAsync(client, agentId, secret, cmd.Argument, ct); }
+        catch (OperationCanceledException) { return; }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { r = (false, ex.Message); }
+        var result = new CommandResult(cmd.Id, r.Ok, r.Output.Length > 2000 ? r.Output[..2000] : r.Output, DateTimeOffset.UtcNow);
+        AgentLog.Write($"Command {cmd.Type} finished: {r.Output}");
         try { if (await client.SendResultsAsync(agentId, secret, [result], ct)) return; }
         catch (Exception ex) when (ex is ObjectDisposedException or HttpRequestException or TaskCanceledException or IOException) { }
         _late.Enqueue(result);

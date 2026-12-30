@@ -90,6 +90,40 @@ public sealed class ServerClient : IDisposable
         return await res.Content.ReadFromJsonAsync<ServerGuard.Core.WebFilter.AgentWebPolicy>(ct);
     }
 
+    /// <summary>A client to this server for long transfers (branch backup at HQ), with the same certificate check.</summary>
+    internal HttpClient LongClient(TimeSpan timeout) =>
+        new(new HttpClientHandler { ServerCertificateCustomValidationCallback = _validate }) { BaseAddress = _http.BaseAddress, Timeout = timeout };
+
+    internal HttpRequestMessage AgentMessage(HttpMethod method, string path, Guid agentId, string secret) => AgentRequest(method, path, agentId, secret);
+
+    /// <summary>Tonight's branch backup (agent 1.27+); null = none tonight (or an older server).</summary>
+    public async Task<ServerGuard.Core.Backup.BackupPlan?> GetBackupPlanAsync(Guid agentId, string secret, CancellationToken ct)
+    {
+        using var msg = AgentRequest(HttpMethod.Get, "api/agent/backup/plan", agentId, secret);
+        using var res = await _http.SendAsync(msg, ct);
+        if (res.StatusCode is System.Net.HttpStatusCode.NoContent or System.Net.HttpStatusCode.NotFound) return null;
+        res.EnsureSuccessStatusCode();
+        return await res.Content.ReadFromJsonAsync<ServerGuard.Core.Backup.BackupPlan>(ct);
+    }
+
+    public async Task ReportBackupDoneAsync(Guid agentId, string secret, ServerGuard.Core.Backup.BackupDoneReport report, CancellationToken ct)
+    {
+        using var msg = AgentRequest(HttpMethod.Post, "api/agent/backup/done", agentId, secret);
+        msg.Content = JsonContent.Create(report);
+        using var res = await _http.SendAsync(msg, ct);
+        res.EnsureSuccessStatusCode();
+    }
+
+    /// <summary>The key and a read-only store for a restore order; null when the server gives none (no order, or the DP is off).</summary>
+    public async Task<ServerGuard.Core.Backup.RestoreAccess?> GetRestoreAccessAsync(Guid agentId, string secret, Guid setId, CancellationToken ct)
+    {
+        using var msg = AgentRequest(HttpMethod.Get, $"api/agent/backup/restore/{setId}", agentId, secret);
+        using var res = await _http.SendAsync(msg, ct);
+        if (res.StatusCode is System.Net.HttpStatusCode.Forbidden or System.Net.HttpStatusCode.NotFound) return null;
+        res.EnsureSuccessStatusCode();
+        return await res.Content.ReadFromJsonAsync<ServerGuard.Core.Backup.RestoreAccess>(ct);
+    }
+
     private HttpRequestMessage AgentRequest(HttpMethod method, string path, Guid agentId, string secret)
     {
         var msg = new HttpRequestMessage(method, path);
