@@ -52,6 +52,20 @@ public sealed partial class WindowsRestoreTarget : IRestoreTarget
         }
     }
 
+    public string? SidOnThisPc(string sid, string user)
+    {
+        try
+        {
+            var known = new SecurityIdentifier(sid);
+            known.Translate(typeof(NTAccount));
+            return sid;
+        }
+        catch (Exception ex) when (ex is IdentityNotMappedException or ArgumentException) { }
+        catch (SystemException) { return sid; } // the domain can't be asked now: a domain SID stays right
+        try { return ((SecurityIdentifier)new NTAccount(user).Translate(typeof(SecurityIdentifier))).Value; }
+        catch (Exception ex) when (ex is IdentityNotMappedException or SystemException) { return null; }
+    }
+
     public async Task SecureUserFolderAsync(string path, string sid, CancellationToken ct)
     {
         Directory.CreateDirectory(path);

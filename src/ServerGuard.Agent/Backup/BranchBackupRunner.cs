@@ -77,7 +77,7 @@ public static class BranchBackupRunner
                                 {
                                     await store.PutBlobAsync(blob, BranchBackupFormat.EncryptedLength(size), async (output, c) =>
                                     {
-                                        await using var s = new ExactLength(files.OpenRead(path), size);
+                                        await using var s = new ExactLength(files.OpenRead(path), size, sha);
                                         await BranchBackupFormat.EncryptAsync(s, output, key, blob, c);
                                     }, ct);
                                     return true;
@@ -137,29 +137,49 @@ public static class BranchBackupRunner
 
     private sealed class FileChangedException(string message) : IOException(message);
 
-    /// <summary>Exactly the size the file had when listed: the blob's length went out first, and a file that grew or shrank since is refused.</summary>
-    private sealed class ExactLength(Stream inner, long size) : Stream
+    /// <summary>Exactly the size and content the file had when hashed: the blob's length went out first and its id names that content, so a
+    /// file that grew, shrank or changed since (no shadow copy) is refused before the end marker, which cuts the upload short.</summary>
+    private sealed class ExactLength(Stream inner, long size, string sha) : Stream
     {
         private long _read;
+        private bool _checked;
+        private readonly IncrementalHash _hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         public override bool CanRead => true;
         public override bool CanSeek => false;
         public override bool CanWrite => false;
         public override long Length => size;
         public override long Position { get => _read; set => throw new NotSupportedException(); }
         public override void Flush() { }
-        public override int Read(byte[] buffer, int offset, int count) => Count(inner.Read(buffer, offset, count), count);
-        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default) => Count(await inner.ReadAsync(buffer, ct), buffer.Length);
+        public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
+        public override int Read(Span<byte> buffer)
+        {
+            var n = inner.Read(buffer);
+            _hash.AppendData(buffer[..n]);
+            return Count(n, buffer.Length);
+        }
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default)
+        {
+            var n = await inner.ReadAsync(buffer, ct);
+            _hash.AppendData(buffer.Span[..n]);
+            return Count(n, buffer.Length);
+        }
         public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken ct) => ReadAsync(buffer.AsMemory(offset, count), ct).AsTask();
         private int Count(int n, int asked)
         {
             _read += n;
             if (_read > size || (n == 0 && asked > 0 && _read < size)) throw new FileChangedException("The file changed while it was being backed up.");
+            if (n == 0 && asked > 0 && !_checked)
+            {
+                _checked = true;
+                if (!Convert.ToHexString(_hash.GetHashAndReset()).Equals(sha, StringComparison.OrdinalIgnoreCase))
+                    throw new FileChangedException("The file changed while it was being backed up.");
+            }
             return n;
         }
         public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
         public override void SetLength(long value) => throw new NotSupportedException();
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
-        protected override void Dispose(bool disposing) { if (disposing) inner.Dispose(); base.Dispose(disposing); }
-        public override async ValueTask DisposeAsync() { await inner.DisposeAsync(); await base.DisposeAsync(); }
+        protected override void Dispose(bool disposing) { if (disposing) { inner.Dispose(); _hash.Dispose(); } base.Dispose(disposing); }
+        public override async ValueTask DisposeAsync() { await inner.DisposeAsync(); _hash.Dispose(); await base.DisposeAsync(); }
     }
 }

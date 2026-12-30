@@ -266,6 +266,7 @@ _UpgradeReport_Files/
 Backup*/
 # ...but not ServerGuard's own backup source folders
 !src/**/Backup/
+!web/src/pages/backup/
 UpgradeLog*.XML
 UpgradeLog*.htm
 ServiceFabricBackup/

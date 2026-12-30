@@ -32,6 +32,9 @@ public interface IRestoreTarget
     bool TryCreateRoot(string path);
     /// <summary>Creates the file (and its folders) and fills it; on failure the file is deleted and the error rethrown.</summary>
     Task CreateAsync(string path, DateTimeOffset mtimeUtc, Func<Stream, CancellationToken, Task> write, CancellationToken ct);
+    /// <summary>The SID to give a user's folder on this PC: the backed-up one when this PC knows it, else the account of the same name here (a
+    /// local account's SID exists only on the PC it was made on), else null.</summary>
+    string? SidOnThisPc(string sid, string user);
     /// <summary>Only the user (their SID), SYSTEM and Administrators may open the folder.</summary>
     Task SecureUserFolderAsync(string path, string sid, CancellationToken ct);
 }

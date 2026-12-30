@@ -81,15 +81,18 @@ public static class BackupRestoreRunner
             }
         }
         var unsecured = 0;
+        List<string> noAccount = [];
         foreach (var (folder, sid) in users)
         {
-            try { await target.SecureUserFolderAsync(folder, sid, ct); }
+            if (target.SidOnThisPc(sid, Path.GetFileName(folder)) is not { } here) { noAccount.Add(Path.GetFileName(folder)); continue; }
+            try { await target.SecureUserFolderAsync(folder, here, ct); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { unsecured++; }
         }
         var where = order.User is null ? root : Path.Combine(root, order.User);
         var summary = $"Restored {done} file{(done == 1 ? "" : "s")} from {snapshot.Machine} ({snapshot.CreatedUtc:yyyy-MM-dd HH:mm} UTC) to {where}"
             + (failed > 0 ? $"; {failed} failed." : ".")
-            + (unsecured > 0 ? $" {unsecured} user folder(s) could not be opened to their user: an administrator can give the rights." : "");
-        return (failed == 0 && unsecured == 0, summary);
+            + (unsecured > 0 ? $" {unsecured} user folder(s) could not be opened to their user: an administrator can give the rights." : "")
+            + string.Concat(noAccount.Select(u => $" {u} has no account on this PC: an administrator can give the rights to {Path.Combine(root, u)}."));
+        return (failed == 0 && unsecured == 0 && noAccount.Count == 0, summary);
     }
 }

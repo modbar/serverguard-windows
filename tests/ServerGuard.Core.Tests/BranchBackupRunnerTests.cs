@@ -32,6 +32,7 @@ public sealed class BranchBackupRunnerTests
         public List<string> Read { get; } = [];
         /// <summary>Changed between the hash and the send (no shadow copy): the second read gives one more byte.</summary>
         public HashSet<string> GrowsAfterHash { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public HashSet<string> ChangesAfterHash { get; } = new(StringComparer.OrdinalIgnoreCase);
         public List<string>? Shadowed { get; private set; }
         public bool Power { get; set; } = true;
 
@@ -62,6 +63,8 @@ public sealed class BranchBackupRunnerTests
             Read.Add(live);
             if (Locked.Contains(live)) throw new IOException("The process cannot access the file because it is being used by another process.");
             if (GrowsAfterHash.Contains(live) && Read.Count(x => x.Equals(live, StringComparison.OrdinalIgnoreCase)) > 1) return new MemoryStream([.. All[live].Data, 0x21]);
+            if (ChangesAfterHash.Contains(live) && Read.Count(x => x.Equals(live, StringComparison.OrdinalIgnoreCase)) > 1)
+                return new MemoryStream([.. All[live].Data.Select(b => (byte)(b ^ 0x20))]); // same size, other content
             return new MemoryStream(All[live].Data);
         }
 
@@ -135,6 +138,12 @@ public sealed class BranchBackupRunnerTests
             Written[path] = ms.ToArray();
             Events.Add("write " + path);
         }
+
+        /// <summary>SIDs this PC does not know (a local account of another PC), and the accounts it has by name.</summary>
+        public HashSet<string> UnknownSids { get; } = [];
+        public Dictionary<string, string> AccountsByName { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+        public string? SidOnThisPc(string sid, string user) => !UnknownSids.Contains(sid) ? sid : AccountsByName.GetValueOrDefault(user);
 
         public Task SecureUserFolderAsync(string path, string sid, CancellationToken ct)
         {
@@ -411,6 +420,32 @@ public sealed class BranchBackupRunnerTests
     }
 
     [Fact]
+    public async Task Restore_OtherPcsLocalAccount_GivenToTheAccountOfTheSameNameHere()
+    {
+        // A local account's SID exists only on the PC it was made on: after a reset or on another PC, the account of that name gets the folder.
+        var (s, snap) = await Backed(("ali", "a.txt", "a"));
+        var t = new Target();
+        t.UnknownSids.Add(Sid + 3);
+        t.AccountsByName["ali"] = "S-1-5-21-7-8-9-1001";
+        var (ok, _) = await BackupRestoreRunner.RunAsync(new BackupRestoreOrder(Guid.NewGuid(), snap.Id, null), Access, t, s, Now, default);
+        Assert.True(ok);
+        Assert.Equal([(@"C:\Restored-2026-12-30\ali", "S-1-5-21-7-8-9-1001")], t.Secured);
+    }
+
+    [Fact]
+    public async Task Restore_NoSuchAccountHere_SaysAnAdminGivesTheRights()
+    {
+        var (s, snap) = await Backed(("ali", "a.txt", "a"));
+        var t = new Target();
+        t.UnknownSids.Add(Sid + 3);
+        var (ok, summary) = await BackupRestoreRunner.RunAsync(new BackupRestoreOrder(Guid.NewGuid(), snap.Id, null), Access, t, s, Now, default);
+        Assert.False(ok);
+        Assert.Contains("ali has no account on this PC", summary);
+        Assert.Empty(t.Secured); // never given to a SID nobody here has
+        Assert.Single(t.Written); // the files are there, for an administrator
+    }
+
+    [Fact]
     public async Task Restore_TamperedBlob_CountsFailed_GoesOn()
     {
         var (s, snap) = await Backed(("ali", "a.txt", "aaa"), ("ali", "b.txt", "bbb"));
@@ -471,6 +506,20 @@ public sealed class BranchBackupRunnerTests
         Assert.Equal(2, r.Files);
         Assert.Equal(1, r.Skipped);
         Assert.Single(s.Snapshots);
+    }
+
+    [Fact]
+    public async Task Run_SameSizeChangeWhileSending_SkipsThatFile_NoBlobUnderTheOldId()
+    {
+        // No shadow copy: the content sent must be the content hashed, or the blob id would name other bytes than it holds.
+        var f = Three();
+        f.ChangesAfterHash.Add(@"C:\Users\ali\Documents\b.txt");
+        var s = new Store();
+        var r = await Run(Plan(), f, s);
+        Assert.Null(r.Error);
+        Assert.Equal(1, r.Skipped);
+        Assert.DoesNotContain(Opened(s).Items, i => i.Path == "b.txt");
+        Assert.Equal(2, s.Blobs.Count); // the changed file's upload was cut short: nothing kept for it
     }
 
     [Fact]

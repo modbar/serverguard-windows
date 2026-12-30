@@ -188,4 +188,45 @@ public sealed class BranchBackupStoreTests : IDisposable
         store.DeleteSetsExcept(new HashSet<Guid>()); // the space comes back
         Assert.Equal(BackupStoreResult.Created, await store.PutBlobAsync(Set, "f".PadLeft(64, 'f'), Bytes("123456789"), 9, default));
     }
+
+    private static MemoryStream Zeros(int n) => new(new byte[n]);
+
+    [Fact]
+    public async Task Store_OnePc_CannotTakeTheOtherPcsShare()
+    {
+        // Two sets, 1000 bytes: each is sure of 500. A runaway PC may use free space beyond its share, never the other PC's share.
+        var store = Store(quota: 1000);
+        var other = Guid.NewGuid();
+        Assert.Equal(BackupStoreResult.Created, await store.PutBlobAsync(Set, Id('a'), Zeros(100), 100, default));
+        Assert.Equal(BackupStoreResult.Created, await store.PutBlobAsync(other, Id('a'), Zeros(100), 100, default));
+        Assert.Equal(BackupStoreResult.Full, await store.PutBlobAsync(Set, Id('b'), Zeros(450), 450, default)); // 550: into the other's 400
+        Assert.Equal(BackupStoreResult.Created, await store.PutBlobAsync(Set, Id('b'), Zeros(350), 350, default)); // 450: its own share
+        Assert.Equal(BackupStoreResult.Created, await store.PutBlobAsync(other, Id('b'), Zeros(400), 400, default)); // the other still fits
+    }
+
+    [Fact]
+    public async Task Store_OnePc_MayUseFreeSpaceBeyondItsShare()
+    {
+        var store = Store(quota: 1000);
+        var other = Guid.NewGuid();
+        await store.PutBlobAsync(other, Id('a'), Zeros(500), 500, default); // the other PC has its whole share
+        Assert.Equal(BackupStoreResult.Created, await store.PutBlobAsync(Set, Id('a'), Zeros(500), 500, default));
+        Assert.Equal(BackupStoreResult.Full, await store.PutBlobAsync(Set, Id('b'), Zeros(1), 1, default)); // the quota still holds
+    }
+
+    [Fact]
+    public async Task Store_LeftoverPartial_DeletedWhenCounted_FreshOneKept()
+    {
+        var blobs = Path.Combine(_root, Set.ToString("N"), "blobs");
+        System.IO.Directory.CreateDirectory(blobs);
+        var old = Path.Combine(blobs, Id('a') + ".0123.partial");
+        var fresh = Path.Combine(blobs, Id('b') + ".4567.partial");
+        File.WriteAllBytes(old, new byte[10]);
+        File.WriteAllBytes(fresh, new byte[10]);
+        File.SetLastWriteTimeUtc(old, DateTime.UtcNow.AddDays(-2)); // a crash's leftover
+        var store = Store();
+        Assert.Equal(0, store.BytesUsed());
+        Assert.False(File.Exists(old));
+        Assert.True(File.Exists(fresh)); // may be a PUT still running
+    }
 }

@@ -210,6 +210,23 @@ public class BranchBackupServiceTests : DistributionPointFixture
     }
 
     [Fact]
+    public async Task Done_OneSetOk_OtherStillFull_KeepsAlert_UntilNoneFull()
+    {
+        var (dp, c) = await WithDp();
+        var c2 = Pc127("BR1-PC-003", "192.168.20.13");
+        var p = _svc.PlanFor(c.Id)!;
+        var p2 = _svc.PlanFor(c2.Id)!;
+        var full = (Guid set) => new BackupDoneReport(set, null, Clock.GetUtcNow(), 0, 0, 0, 0, "the distribution point is full", true);
+        _svc.Done(c.Id, full(p.SetId));
+        _svc.Done(c2.Id, full(p2.SetId));
+        _svc.Done(c.Id, Ok(p.SetId));
+        Assert.Contains(Alerts.List(true), a => a.Key == $"backup:full:{dp.Id:N}"); // the other PC is still refused
+        // The other PC's next night ends with another error, not "full": no PC is refused for space any more.
+        _svc.Done(c2.Id, new BackupDoneReport(p2.SetId, null, Clock.GetUtcNow(), 0, 0, 0, 0, "the PC went to sleep", false));
+        Assert.DoesNotContain(Alerts.List(true), a => a.Key == $"backup:full:{dp.Id:N}");
+    }
+
+    [Fact]
     public async Task Evaluate_ThreeDaysLate_Alert_ThenCleared()
     {
         var (dp, c) = await WithDp();

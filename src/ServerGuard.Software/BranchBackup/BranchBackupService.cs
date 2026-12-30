@@ -146,7 +146,8 @@ public sealed class BranchBackupService(DistributionPointService dp, JoinService
                 {
                     Id = Guid.NewGuid(), BranchId = branch.Id, Machine = a!.MachineName.ToUpperInvariant(), AgentId = a.Id, LastSeenUtc = now,
                     Home = home, DpAgentId = point?.AgentId,
-                    SealedKey = secrets.Protect(Convert.ToBase64String(RandomNumberGenerator.GetBytes(32))) ?? "", CreatedUtc = now,
+                    SealedKey = secrets.Protect(Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)))
+                        ?? throw new InvalidOperationException("The backup key could not be sealed."), CreatedUtc = now,
                 };
                 S.Sets.Add(current);
                 Save();
@@ -177,6 +178,7 @@ public sealed class BranchBackupService(DistributionPointService dp, JoinService
     {
         if (agents.Get(agentId) is not { } a) return false;
         string fullKey;
+        bool anyFull;
         lock (_lock)
         {
             if (S.Sets.FirstOrDefault(s => s.Id == r.SetId) is not { } set || !Owns(a, set)) return false;
@@ -196,16 +198,15 @@ public sealed class BranchBackupService(DistributionPointService dp, JoinService
                 set.LastError = r.Error ?? "The backup did not finish.";
                 set.Full = r.Full;
             }
+            // The store's alert stays while any current set on it was last refused for space.
+            anyFull = S.Sets.Any(s => s.Full && s.OldHomeSinceUtc is null && FullKey(s) == fullKey);
             Save();
         }
         if (r.Full)
             alerts.Raise(fullKey, Severity.Warning, "devices", "Branch backup space is full",
                 $"{a.MachineName} could not back up: {r.Error}", "branch-backup");
-        else if (r.Error is null)
-        {
-            alerts.Resolve(fullKey);
-            alerts.Resolve(LateKey(r.SetId));
-        }
+        else if (!anyFull) alerts.Resolve(fullKey);
+        if (r.Error is null) alerts.Resolve(LateKey(r.SetId));
         return true;
     }
 
